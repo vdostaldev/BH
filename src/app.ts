@@ -2,10 +2,12 @@ import { fitCanvas, type PixelSize } from './core/canvasSize';
 import type { ErrorLog } from './core/errorLog';
 import { FrameGate } from './core/frameGate';
 import { FrameStats, detectDisplayRate } from './core/frameStats';
+import { poseAt } from './core/scene';
 import { StartupError, createGpuContext, type GpuContext } from './gpu/context';
 import { ShaderError, compileShader } from './gpu/shader';
-import { TestCard } from './gpu/testCard';
+import { Renderer } from './gpu/renderer';
 import { GpuTimer } from './gpu/timer';
+import { DEFAULT_TRACE } from './physics/schwarzschild';
 
 const LONGEST_STEP_MS = 100;
 const FRAMES_IN_FLIGHT = 2;
@@ -21,8 +23,9 @@ export function logException(log: ErrorLog, error: unknown): void {
 export class App {
   gpu: GpuContext | null = null;
   size: PixelSize = { width: 0, height: 0 };
+  view = { showSteps: false, markShadow: false };
   private timer: GpuTimer | null = null;
-  private scene: TestCard | null = null;
+  private renderer: Renderer | null = null;
   private canvasContext: GPUCanvasContext | null = null;
   private frameRequest = 0;
   private lastTime: number | null = null;
@@ -45,7 +48,7 @@ export class App {
 
   /** False after a lost device, a failed start or an exception in a frame. */
   get healthy(): boolean {
-    return this.starting || this.scene !== null;
+    return this.starting || this.renderer !== null;
   }
 
   /** Frames actually drawn per second, not callbacks of the display loop. */
@@ -72,7 +75,7 @@ export class App {
       const gpu = await createGpuContext(this.log, () => this.halt());
       this.gpu = gpu;
       const format = navigator.gpu.getPreferredCanvasFormat();
-      const scene = await TestCard.create(gpu.device, format);
+      const renderer = await Renderer.create(gpu.device, format);
       const context = this.canvas.getContext('webgpu');
       if (!context) throw new StartupError('The canvas refused a WebGPU context.');
       context.configure({ device: gpu.device, format, alphaMode: 'opaque' });
@@ -80,7 +83,7 @@ export class App {
       this.timer = new GpuTimer(gpu.device, gpu.hasTimestamps);
       this.gate = new FrameGate(FRAMES_IN_FLIGHT);
       this.size = { width: 0, height: 0 };
-      this.scene = scene;
+      this.renderer = renderer;
     } catch (error) {
       logException(this.log, error);
     } finally {
@@ -112,7 +115,7 @@ export class App {
   }
 
   private resume(): void {
-    if (this.frameRequest || !this.scene) return;
+    if (this.frameRequest || !this.renderer) return;
     this.resetStats();
     this.lastTime = null;
     this.frameRequest = requestAnimationFrame(this.frame);
@@ -120,7 +123,7 @@ export class App {
 
   private halt(): void {
     this.pause();
-    this.scene = null;
+    this.renderer = null;
     this.timer = null;
     this.resetStats();
     this.onStateChange();
@@ -142,8 +145,8 @@ export class App {
   };
 
   private render(time: number): void {
-    const { scene, timer, gpu, gate, canvasContext } = this;
-    if (!scene || !timer || !gpu || !canvasContext) return;
+    const { renderer, timer, gpu, gate, canvasContext } = this;
+    if (!renderer || !timer || !gpu || !canvasContext) return;
 
     this.displayStats.push(time);
     if (!gate.enter()) return;
@@ -161,10 +164,14 @@ export class App {
     if (size.width !== this.size.width || size.height !== this.size.height) {
       this.canvas.width = size.width;
       this.canvas.height = size.height;
-      scene.resize(size);
+      renderer.resize(size);
       this.size = size;
     }
-    scene.draw(canvasContext.getCurrentTexture().createView(), this.seconds, timer);
+    renderer.draw(
+      canvasContext.getCurrentTexture().createView(),
+      { pose: poseAt(this.seconds), trace: DEFAULT_TRACE, exposure: 1, ...this.view },
+      timer,
+    );
     // Rejects only when the device is lost, which is reported elsewhere
     gpu.device.queue.onSubmittedWorkDone().then(
       () => gate.leave(),

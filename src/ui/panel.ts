@@ -1,5 +1,5 @@
 import type { App } from '../app';
-import { button, copyButton, el } from './dom';
+import { button, copyButton, el, toggleButton } from './dom';
 import { reportText, systemReport } from './report';
 
 export class Panel {
@@ -15,7 +15,16 @@ export class Panel {
       'div',
       'scroll',
       el('h1', '', 'Event Horizon Bench'),
-      el('p', '', 'Test plate. The simulation replaces it in milestone 2.'),
+      el('p', '', 'Every pixel is one light ray, followed backwards from the camera around the black hole.'),
+      el('h2', '', 'Check the shadow'),
+      el('p', '', 'Dashes mark where theory puts the edge. The step view shows the work per ray: brighter rays took more steps, red ones fell in.'),
+      el(
+        'div',
+        'actions',
+        toggleButton('Predicted edge', (on) => (app.view.markShadow = on)),
+        toggleButton('Steps per ray', (on) => (app.view.showSteps = on)),
+      ),
+      el('h2', '', 'This device'),
       this.table,
       copyButton('Copy this report', () => reportText(app)),
       el('h2', '', 'Provoke an error'),

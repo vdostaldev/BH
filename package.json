@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "test": "vitest run",
-    "smoke": "node scripts/smoke.cjs"
+    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.cjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

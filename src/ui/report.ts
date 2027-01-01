@@ -16,7 +16,7 @@ export function systemReport(app: App): ReportRow[] {
     const { vendor, architecture, device, description } = gpu.adapter.info;
     const limits = gpu.adapter.limits;
     rows.push(
-      ['GPU', [vendor, architecture, device, description].filter(Boolean).join(', ') || 'not named'],
+      ['GPU', [...new Set([vendor, architecture, device, description])].filter(Boolean).join(', ') || 'not named'],
       ['GPU timing', yesNo(gpu.hasTimestamps, 'timestamp-query', 'estimated, no timestamp-query')],
       ['16-bit shaders', yesNo(gpu.hasF16, 'shader-f16', 'not available')],
     );

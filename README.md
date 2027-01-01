@@ -6,8 +6,8 @@ Site: https://vdostaldev.github.io/BH/
 
 ## Progress
 
-1. WebGPU running, errors on screen, deployed: in progress, waiting for a check on the iPad
-2. Lensed stars and correct shadow
+1. WebGPU running, errors on screen, deployed: runs on the iPad in Safari 27.2
+2. Lensed stars and correct shadow: built, waiting for a check on the iPad
 3. Disk, flow, Doppler and redshift
 4. HDR look and anti-aliasing
 5. Touch controls and sliders
@@ -22,14 +22,16 @@ Site: https://vdostaldev.github.io/BH/
     npm test         # logic, on the CPU
     npm run build    # type check and static site in dist/
     npm run smoke    # opens dist/ in Chromium on a software GPU, needs Playwright
+    npm run smoke -- <folder>    # saves pictures instead, to judge by eye
 
 WebGPU only works over HTTPS or on localhost. Opening the dev server from the iPad by IP address will therefore show an error; use the deployed site.
 
-The smoke test checks that shaders compile, that pixels are right and that errors appear on screen. It cannot say anything about Safari or about speed.
+The smoke test checks that shaders compile, that the integrator gives the same answers on the GPU as in the tests, that the shadow has the predicted size and that errors appear on screen. It cannot say anything about Safari or about speed.
 
 ## Layout
 
 - `src/core` logic without GPU or page, covered by `test/`
+- `src/physics` light ray integrator in TypeScript, the tested reference for `geodesic.wgsl`
 - `src/gpu` device, shader compilation with readable errors, GPU timing, passes
 - `src/shaders` WGSL
 - `src/ui` panel, readout, error sheet

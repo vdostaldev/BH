@@ -3,7 +3,8 @@
 // about how the picture looks on the iPad, or about speed.
 // Canvases are not presented correctly on the software GPU, so the app draws into
 // a readable texture instead and the real pixels are checked.
-// Needs Playwright to be installed: node scripts/smoke.cjs [folder for screenshots]
+// Needs Playwright to be installed: npm run smoke
+// Pictures only, for judging by eye: npm run smoke -- <folder>
 const { chromium } = require('playwright');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -38,6 +39,9 @@ function check(name, ok, info = '') {
 /** Runs in the page: replaces the canvas texture with one that can be read back. */
 function readableCanvas() {
   let device, format, texture;
+  const ready = async () => {
+    while (!device) await new Promise(requestAnimationFrame);
+  };
   const canvas = () => document.querySelector('#view');
   GPUCanvasContext.prototype.configure = function (options) {
     ({ device, format } = options);
@@ -45,6 +49,7 @@ function readableCanvas() {
   };
   GPUCanvasContext.prototype.getCurrentTexture = function () {
     const { width, height } = canvas();
+    drawn++;
     if (!texture || texture.width !== width || texture.height !== height)
       texture = device.createTexture({
         size: [width, height],
@@ -52,6 +57,13 @@ function readableCanvas() {
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       });
     return texture;
+  };
+  let drawn = 0;
+  window.nextFrames = async (count) => {
+    await ready();
+    const target = drawn + count;
+    while (drawn < target) await new Promise(requestAnimationFrame);
+    await device.queue.onSubmittedWorkDone();
   };
   window.readPixels = async () => {
     const { width, height } = texture;
@@ -108,6 +120,8 @@ const sheet = (page) => page.locator('.errors');
 const press = (page, name) => page.getByRole('button', { name, exact: true }).tap();
 const running = (page) =>
   page.waitForFunction(() => /\d fps.*GPU \d/.test(document.querySelector('.readout')?.textContent));
+/** Waits until a frame that started after this call is complete. */
+const settled = (page) => page.evaluate(() => window.nextFrames(3));
 async function noErrors(page, name) {
   check(name, !(await sheet(page).isVisible()), await sheet(page).innerText());
 }
@@ -119,49 +133,127 @@ async function setHidden(page, hidden) {
   }, hidden);
 }
 
-/** The dial must be round and centred, and the line pairs must alternate every pixel. */
-function checkPlate(image, name) {
+/**
+ * In the step view, rays that fell in are red. Measures where red ends, in 12
+ * directions from the middle, and compares it with the angle from theory.
+ */
+async function checkShadow(image, name) {
+  const { shadowAngle } = await import('../src/physics/schwarzschild.ts');
+  const { poseAt } = await import('../src/core/scene.ts');
+  const { distance, fieldOfView } = poseAt(0);
   const { width, height, at } = image;
-  const unit = Math.min(width, height);
-  const dial = 0.42 * unit;
-  const bright = (x, y) => at(Math.round(x), Math.round(y))[0] > 120;
-  const onCircle = [0.7, 2.2, 3.9, 5.6].filter((t) => bright(width / 2 + dial * Math.cos(t) - 0.5, height / 2 + dial * Math.sin(t) - 0.5));
-  check(`${name}: dial is round and centred`, onCircle.length === 4, `${onCircle.length} of 4 points hit`);
-  const y = Math.round(height / 2 + 0.02 * unit);
-  const x = Math.round(width / 2 - 0.13 * unit);
-  const row = Array.from({ length: 40 }, (_, i) => at(x + i, y)[0]);
-  const alternating = row.every((v, i) => v === (row[0] ? (i % 2 ? 0 : 255) : i % 2 ? 255 : 0));
-  check(`${name}: line pairs alternate every pixel`, alternating, row.join(' '));
+  const pixelsPerUnit = Math.min(width, height) / 2 / Math.tan(fieldOfView / 2);
+  const expected = pixelsPerUnit * Math.tan(shadowAngle(distance));
+  const red = ([r, g]) => r > 1.3 * g; // captured rays have r/g of at least 1.6, others 1.0
+  const radii = Array.from({ length: 12 }, (_, i) => {
+    const [dx, dy] = [Math.cos(i * 0.52), Math.sin(i * 0.52)];
+    let radius = 0;
+    while (red(at(Math.floor(width / 2 + radius * dx), Math.floor(height / 2 + radius * dy)))) radius += 0.25;
+    return radius;
+  });
+  const worst = Math.max(...radii.map((r) => Math.abs(r - expected)));
+  check(`${name}: shadow edge is within 1.5 px of theory (${expected.toFixed(1)} px)`, worst <= 1.5, radii.join(' '));
+}
+
+/** Runs the WGSL integrator on a list of rays and compares it with the tested TypeScript one. */
+async function checkIntegrator(page) {
+  const { traceRay, launch, shadowAngle, DEFAULT_TRACE } = await import('../src/physics/schwarzschild.ts');
+  const rays = [];
+  for (const r of [3, 8, 14, 40])
+    for (const k of [0, 0.5, 0.95, 0.99, 1.01, 1.05, 1.5, 2.5]) {
+      const angle = Math.min(shadowAngle(r) * k, 3);
+      // Tilted out of the plane, so all three coordinates are used
+      const direction = [-Math.cos(angle), Math.sin(angle) * 0.6, Math.sin(angle) * 0.8];
+      rays.push({ position: [r, 0, 0], direction });
+    }
+  const fates = ['captured', 'escaped', 'undecided'];
+  const source = fs.readFileSync(path.join(__dirname, '../src/shaders/geodesic.wgsl'), 'utf8');
+  const output = await page.evaluate(
+    async ({ source, rays, options }) => {
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter.requestDevice();
+      const module = device.createShaderModule({
+        code: `${source}
+          struct Input { position: vec4f, direction: vec4f }
+          @group(0) @binding(0) var<storage, read> rays: array<Input>;
+          @group(0) @binding(1) var<storage, read_write> results: array<vec4f>;
+          @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+            let ray = rays[id.x];
+            let x = ray.position.xyz;
+            let t = traceRay(x, launch(x, ray.direction.xyz), ${options.stepSize}, ${options.maxSteps}u, f32(${options.escapeRadius}));
+            results[id.x] = vec4f(t.velocity, f32(t.fate) * 1000.0 + f32(t.steps));
+          }`,
+      });
+      const input = new Float32Array(rays.flatMap((r) => [...r.position, 0, ...r.direction, 0]));
+      const size = rays.length * 16;
+      const inBuffer = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(inBuffer, 0, input);
+      const outBuffer = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module } });
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [inBuffer, outBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      }));
+      pass.dispatchWorkgroups(rays.length);
+      pass.end();
+      encoder.copyBufferToBuffer(outBuffer, 0, copy, 0, size);
+      device.queue.submit([encoder.finish()]);
+      await copy.mapAsync(GPUMapMode.READ);
+      return [...new Float32Array(copy.getMappedRange())];
+    },
+    { source, rays, options: DEFAULT_TRACE },
+  );
+  const problems = [];
+  let worst = 0;
+  rays.forEach((ray, i) => {
+    const [x, y, z, code] = output.slice(i * 4, i * 4 + 4);
+    const cpu = traceRay(ray.position, launch(ray.position, ray.direction), DEFAULT_TRACE);
+    const fate = fates[Math.floor(code / 1000)];
+    if (fate !== cpu.fate) problems.push(`ray ${i}: ${fate} on the GPU, ${cpu.fate} on the CPU`);
+    if (cpu.fate !== 'escaped') return;
+    const [a, b] = [Math.hypot(x, y, z), Math.hypot(...cpu.velocity)];
+    const apart = Math.hypot(...[x, y, z].map((v, k) => v / a - cpu.velocity[k] / b));
+    worst = Math.max(worst, apart);
+    if (!(apart < 1e-3)) problems.push(`ray ${i}: directions ${apart} rad apart`);
+  });
+  check(`GPU integrator matches the tested one on ${rays.length} rays (at most ${worst.toExponential(1)} rad apart)`, problems.length === 0, problems.join('\n     '));
 }
 
 /** Independent of each other, so they run at the same time. */
 const scenarios = {
+  async integrator(open) {
+    await checkIntegrator(await open({ path: 'empty' }));
+  },
+
   async drawing(open) {
-    const page = await open({ scale: 2 });
+    const page = await open({ width: 480, height: 330, scale: 2 });
     await running(page);
     await noErrors(page, 'starts without an error');
     const readout = await page.locator('.readout').innerText();
-    check('canvas has one pixel per device pixel', readout.includes('2420 × 1668'), readout);
-    await checkPlate(await picture(page), 'landscape');
-    await shot(page, 'landscape');
-    await page.setViewportSize({ width: 834, height: 1210 });
-    await page.waitForFunction(() => document.querySelector('.readout').textContent.includes('1668 × 2420'));
-    await page.waitForTimeout(300);
-    await checkPlate(await picture(page), 'portrait');
+    check('canvas has one pixel per device pixel', readout.includes('960 × 660'), readout);
     await press(page, 'Open panel');
-    await page.waitForTimeout(400);
-    await shot(page, 'portrait-panel');
+    await press(page, 'Steps per ray');
+    await settled(page);
+    await checkShadow(await picture(page), 'landscape');
+    await page.setViewportSize({ width: 330, height: 480 });
+    await page.waitForFunction(() => document.querySelector('.readout').textContent.includes('660 × 960'));
+    await settled(page);
+    await checkShadow(await picture(page), 'portrait');
     await noErrors(page, 'no error after the rotation');
   },
 
   async pausing(open) {
-    const page = await open();
+    const page = await open({ width: 360, height: 240 });
     await running(page);
     const a = await picture(page);
     await page.waitForTimeout(600);
     check('picture moves', !a.data.equals((await picture(page)).data));
     await setHidden(page, true);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(600);
     const b = await picture(page);
     await page.waitForTimeout(600);
     check('picture stops while the tab is hidden', b.data.equals((await picture(page)).data));
@@ -171,11 +263,9 @@ const scenarios = {
   },
 
   async errors(open) {
-    const page = await open();
+    const page = await open({ width: 700, height: 480 });
     await running(page);
     await press(page, 'Open panel');
-    await page.waitForTimeout(1200);
-    await shot(page, 'landscape-panel');
     const small = await page.evaluate(() =>
       [...document.querySelectorAll('button')]
         .filter((b) => b.offsetParent && (b.offsetHeight < 44 || b.offsetWidth < 44))
@@ -217,6 +307,8 @@ const scenarios = {
 
   async withoutOptionalFeatures(open) {
     const page = await open({
+      width: 360,
+      height: 240,
       setup: (p) =>
         p.addInitScript(() => {
           const get = Object.getOwnPropertyDescriptor(GPUAdapter.prototype, 'features').get;
@@ -251,28 +343,44 @@ const scenarios = {
   },
 };
 
+/** Only with a folder for the pictures, because full resolution is slow in software. */
+const pictures = {
+  async fullResolution(open) {
+    const page = await open({ scale: 2 });
+    await page.evaluate(() => window.nextFrames(1));
+    await shot(page, 'sky');
+  },
+  async panel(open) {
+    const page = await open({ width: 834, height: 700 });
+    await press(page, 'Open panel');
+    await press(page, 'Predicted edge');
+    await settled(page);
+    await shot(page, 'panel');
+  },
+};
+
 async function main() {
   await new Promise((done) => server.listen(0, done));
   const address = `http://localhost:${server.address().port}${PREFIX}`;
   const browser = await chromium.launch({ args: SOFTWARE_GPU });
 
-  async function open({ width = 1210, height = 834, scale = 1, setup } = {}) {
+  async function open({ width = 1210, height = 834, scale = 1, path: page_ = '', setup } = {}) {
     const context = await browser.newContext({
       viewport: { width, height },
       deviceScaleFactor: scale,
       hasTouch: true,
       permissions: ['clipboard-read', 'clipboard-write'],
     });
-    context.setDefaultTimeout(TIMEOUT);
+    context.setDefaultTimeout(SHOTS ? 50_000 : TIMEOUT);
     const page = await context.newPage();
     await page.addInitScript(readableCanvas);
     if (setup) await setup(page);
-    await page.goto(address);
+    await page.goto(address + page_);
     return page;
   }
 
   await Promise.all(
-    Object.entries(scenarios).map(([name, run]) =>
+    Object.entries(SHOTS ? pictures : scenarios).map(([name, run]) =>
       run(open).catch((error) => check(`${name} ran to the end`, false, error.message)),
     ),
   );

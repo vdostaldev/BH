@@ -57,7 +57,8 @@ button {
   touch-action: manipulation;
 }
 
-button:active {
+button:active,
+button[aria-pressed='true'] {
   background: var(--ink);
   color: var(--ground);
 }
@@ -148,7 +149,7 @@ button:focus-visible {
 .panel dl {
   display: grid;
   grid-template-columns: 9.5em minmax(0, 1fr);
-  margin: 22px 0 16px;
+  margin: 12px 0 16px;
   font-size: 13px;
   line-height: 18px;
 }

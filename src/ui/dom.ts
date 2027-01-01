@@ -45,3 +45,14 @@ export function copyButton(label: string, getText: () => string): HTMLButtonElem
   });
   return node;
 }
+
+/** A button that stays pressed until it is pressed again. */
+export function toggleButton(label: string, onChange: (on: boolean) => void): HTMLButtonElement {
+  const node = button(label, () => {
+    const on = node.getAttribute('aria-pressed') !== 'true';
+    node.setAttribute('aria-pressed', String(on));
+    onChange(on);
+  });
+  node.setAttribute('aria-pressed', 'false');
+  return node;
+}
