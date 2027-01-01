@@ -41,7 +41,7 @@ export const RANGES: Record<NumericSetting, Range> = {
   bloom: { label: 'Bloom', group: 'quality', min: 0, max: 1, step: 0.05, unit: '' },
   spin: { label: 'Spin', group: 'physics', min: 0, max: 0.998, step: 0.002, unit: '' },
   diskTemperature: { label: 'Disk temperature', group: 'physics', min: 2000, max: 20000, step: 100, unit: 'K' },
-  diskThickness: { label: 'Disk thickness', group: 'physics', min: 0.01, max: 0.2, step: 0.005, unit: 'H/r' },
+  diskThickness: { label: 'Disk thickness', group: 'physics', min: 0.004, max: 0.15, step: 0.002, unit: 'H/r' },
   diskDensity: { label: 'Disk density', group: 'physics', min: 0, max: 12, step: 0.1, unit: 'τ' },
   diskOuterRadius: { label: 'Outer radius', group: 'physics', min: 5, max: 30, step: 0.5, unit: 'rs' },
   flowSpeed: { label: 'Flow speed', group: 'physics', min: 0, max: 20, step: 0.5, unit: 'rs/c per s' },
@@ -50,9 +50,9 @@ export const RANGES: Record<NumericSetting, Range> = {
 
 const PHYSICS = {
   spin: 0,
-  diskTemperature: 8500,
-  diskThickness: 0.05,
-  diskDensity: 2.5,
+  diskTemperature: 7200,
+  diskThickness: 0.012,
+  diskDensity: 2.2,
   diskOuterRadius: 12,
   flowSpeed: 4,
   exposure: 0,

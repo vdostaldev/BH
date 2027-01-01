@@ -6,7 +6,8 @@ Units everywhere: Schwarzschild radius rs = 1, c = 1. So M = 1/2, and a = spin /
 
 `App` owns the device, the loop, `settings: Settings` (src/core/settings.ts), the camera pose and simulation time. Each frame it calls `renderer.draw(canvasView, frame, timer)`.
 
-    trace.wgsl    one ray per pixel, backwards. Writes sky direction (rg32float, octahedral,
+    noise.wgsl    once at the start: tiling 3D noise (128³, four channels, deviation 1) for the gas
+    trace.wgsl    one ray per pixel, backwards, through gas.wgsl. Writes sky direction (rg32float, octahedral,
                   x > 2 means no sky) and light met on the way (rgba16float, alpha = transparency)
     sky.wgsl      looks the sky up with ray differentials, writes linear radiance (rgba16float)
     (milestone 4) temporal anti-aliasing, bloom

@@ -23,7 +23,8 @@ export function systemReport(app: App): ReportRow[] {
     const rate = app.displayRate;
     rows.push(
       ['Display loop', rate === null ? 'irregular or still measuring' : `${rate} Hz`],
-      ['Canvas', `${app.size.width} × ${app.size.height} px, ${window.devicePixelRatio}× scale`],
+      ['Traced picture', `${app.size.width} × ${app.size.height} px`],
+      ['Canvas', `${app.canvas.width} × ${app.canvas.height} px, ${window.devicePixelRatio}× scale`],
       ['HDR display', yesNo(matchMedia('(dynamic-range: high)').matches, 'yes', 'not reported')],
       ['Texture limit', `${limits.maxTextureDimension2D} px`],
       ['Buffer limit', `${Math.round(limits.maxBufferSize / MIB)} MiB`],

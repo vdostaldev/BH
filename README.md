@@ -7,8 +7,8 @@ Site: https://vdostaldev.github.io/BH/
 ## Progress
 
 1. WebGPU running, errors on screen, deployed: runs on the iPad in Safari 27.2
-2. Lensed stars and correct shadow: built, waiting for a check on the iPad
-3. Disk, flow, Doppler and redshift
+2. Lensed stars and correct shadow: runs on the iPad, the shadow matches the predicted edge
+3. Disk, flow, Doppler and redshift: built, waiting for a check on the iPad
 4. HDR look and anti-aliasing
 5. Touch controls and sliders
 6. Benchmark
@@ -23,6 +23,7 @@ Site: https://vdostaldev.github.io/BH/
     npm run build    # type check and static site in dist/
     npm run smoke    # opens dist/ in Chromium on a software GPU, needs Playwright
     npm run smoke -- <folder>    # saves pictures instead, to judge by eye
+    ONLY=doppler npm run smoke   # a single scenario
 
 WebGPU only works over HTTPS or on localhost. Opening the dev server from the iPad by IP address will therefore show an error; use the deployed site.
 

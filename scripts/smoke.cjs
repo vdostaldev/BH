@@ -4,7 +4,7 @@
 // Canvases are not presented correctly on the software GPU, so the app draws into
 // a readable texture instead and the real pixels are checked.
 // Needs Playwright to be installed: npm run smoke
-// Pictures only, for judging by eye: npm run smoke -- <folder>
+// Pictures only, for judging by eye: npm run smoke -- <folder> [pixel ratio]
 const { chromium } = require('playwright');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -12,9 +12,12 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const DIST = path.join(__dirname, '..', 'dist');
+const ONLY = process.env.ONLY; // name of a single scenario
 const SHOTS = process.argv[2];
 const PREFIX = '/BH/'; // same kind of sub-path as GitHub Pages
-const TIMEOUT = 12_000;
+const TIMEOUT = 30_000;
+/** The software GPU is the bottleneck, so more at once would only run into timeouts. */
+const AT_ONCE = 3;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
 const SOFTWARE_GPU = ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan'];
 
@@ -135,60 +138,67 @@ async function setHidden(page, hidden) {
 
 /**
  * In the step view, rays that fell in are red. Measures where red ends, in 12
- * directions from the middle, and compares it with the angle from theory.
+ * directions from the middle of the hole, and compares it with theory.
  */
 async function checkShadow(image, name) {
   const { shadowAngle } = await import('../src/physics/schwarzschild.ts');
   const { poseAt } = await import('../src/core/scene.ts');
-  const { distance, fieldOfView } = poseAt(0);
+  const { orbitCamera } = await import('../src/core/camera.ts');
   const { width, height, at } = image;
-  const pixelsPerUnit = Math.min(width, height) / 2 / Math.tan(fieldOfView / 2);
-  const expected = pixelsPerUnit * Math.tan(shadowAngle(distance));
+  const camera = orbitCamera(poseAt(0), width / height);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const distance = Math.hypot(...camera.position);
+  const middle = camera.position.map((v) => -v / distance);
+  const first = camera.right.map((v, i) => v - dot(camera.right, middle) * middle[i]);
+  const a = first.map((v) => v / Math.hypot(...first));
+  const b = [middle[1] * a[2] - middle[2] * a[1], middle[2] * a[0] - middle[0] * a[2], middle[0] * a[1] - middle[1] * a[0]];
+  const pixel = (angle, around) => {
+    const d = middle.map((m, i) => Math.cos(angle) * m + Math.sin(angle) * (Math.cos(around) * a[i] + Math.sin(around) * b[i]));
+    const depth = dot(d, camera.forward);
+    const x = dot(d, camera.right) / depth / camera.tanHalf[0];
+    const y = dot(d, camera.up) / depth / camera.tanHalf[1];
+    return [((x + 1) / 2) * width, ((1 - y) / 2) * height];
+  };
   const red = ([r, g]) => r > 1.3 * g; // captured rays have r/g of at least 1.6, others 1.0
-  const radii = Array.from({ length: 12 }, (_, i) => {
-    const [dx, dy] = [Math.cos(i * 0.52), Math.sin(i * 0.52)];
-    let radius = 0;
-    while (red(at(Math.floor(width / 2 + radius * dx), Math.floor(height / 2 + radius * dy)))) radius += 0.25;
-    return radius;
+  const expected = shadowAngle(distance);
+  const misses = Array.from({ length: 12 }, (_, i) => {
+    const around = i * 0.52;
+    let angle = 0;
+    while (red(at(...pixel(angle, around).map(Math.floor)))) angle += expected / 800;
+    const [found, theory] = [pixel(angle, around), pixel(expected, around)];
+    return Math.hypot(found[0] - theory[0], found[1] - theory[1]);
   });
-  const worst = Math.max(...radii.map((r) => Math.abs(r - expected)));
-  check(`${name}: shadow edge is within 1.5 px of theory (${expected.toFixed(1)} px)`, worst <= 1.5, radii.join(' '));
+  const worst = Math.max(...misses);
+  check(`${name}: shadow edge is where theory puts it (at most ${worst.toFixed(2)} px off)`, worst <= 1.5, misses.join(' '));
 }
 
-/** Runs the WGSL integrator on a list of rays and compares it with the tested TypeScript one. */
-async function checkIntegrator(page) {
-  const { traceRay, launch, shadowAngle, DEFAULT_TRACE } = await import('../src/physics/schwarzschild.ts');
-  const rays = [];
-  for (const r of [3, 8, 14, 40])
-    for (const k of [0, 0.5, 0.95, 0.99, 1.01, 1.05, 1.5, 2.5]) {
-      const angle = Math.min(shadowAngle(r) * k, 3);
-      // Tilted out of the plane, so all three coordinates are used
-      const direction = [-Math.cos(angle), Math.sin(angle) * 0.6, Math.sin(angle) * 0.8];
-      rays.push({ position: [r, 0, 0], direction });
-    }
-  const fates = ['captured', 'escaped', 'undecided'];
-  const source = fs.readFileSync(path.join(__dirname, '../src/shaders/geodesic.wgsl'), 'utf8');
-  const output = await page.evaluate(
-    async ({ source, rays, options }) => {
+/** Runs `body` once per input (two vec4f, `a` and `b`) on the GPU. It must set `result`, a vec4f. */
+async function onGpu(page, files, body, inputs) {
+  const source = files.map((f) => fs.readFileSync(path.join(__dirname, '../src/shaders', f), 'utf8')).join('\n');
+  const values = await page.evaluate(
+    async ({ source, body, inputs }) => {
       const adapter = await navigator.gpu.requestAdapter();
       const device = await adapter.requestDevice();
+      const problems = [];
+      device.addEventListener('uncapturederror', (e) => problems.push(e.error.message));
       const module = device.createShaderModule({
         code: `${source}
-          struct Input { position: vec4f, direction: vec4f }
-          @group(0) @binding(0) var<storage, read> rays: array<Input>;
+          struct Input { a: vec4f, b: vec4f }
+          @group(0) @binding(0) var<storage, read> inputs: array<Input>;
           @group(0) @binding(1) var<storage, read_write> results: array<vec4f>;
           @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
-            let ray = rays[id.x];
-            let x = ray.position.xyz;
-            let t = traceRay(x, launch(x, ray.direction.xyz), ${options.stepSize}, ${options.maxSteps}u, f32(${options.escapeRadius}));
-            results[id.x] = vec4f(t.velocity, f32(t.fate) * 1000.0 + f32(t.steps));
+            let a = inputs[id.x].a;
+            let b = inputs[id.x].b;
+            var result = vec4f(0.0);
+            ${body}
+            results[id.x] = result;
           }`,
       });
-      const input = new Float32Array(rays.flatMap((r) => [...r.position, 0, ...r.direction, 0]));
-      const size = rays.length * 16;
-      const inBuffer = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(inBuffer, 0, input);
-      const outBuffer = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const data = new Float32Array(inputs.flat());
+      const size = inputs.length * 16;
+      const input = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      device.queue.writeBuffer(input, 0, data);
+      const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module } });
       const encoder = device.createCommandEncoder();
@@ -196,51 +206,179 @@ async function checkIntegrator(page) {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
-        entries: [inBuffer, outBuffer].map((buffer, binding) => ({ binding, resource: { buffer } })),
+        entries: [input, output].map((buffer, binding) => ({ binding, resource: { buffer } })),
       }));
-      pass.dispatchWorkgroups(rays.length);
+      pass.dispatchWorkgroups(inputs.length);
       pass.end();
-      encoder.copyBufferToBuffer(outBuffer, 0, copy, 0, size);
+      encoder.copyBufferToBuffer(output, 0, copy, 0, size);
       device.queue.submit([encoder.finish()]);
       await copy.mapAsync(GPUMapMode.READ);
+      if (problems.length) throw new Error(problems.join('\n'));
       return [...new Float32Array(copy.getMappedRange())];
     },
-    { source, rays, options: DEFAULT_TRACE },
+    { source, body, inputs },
   );
+  return inputs.map((_, i) => values.slice(i * 4, i * 4 + 4));
+}
+
+/** The WGSL integrator has to agree with the tested TypeScript one. */
+async function checkIntegrator(page) {
+  const { traceRay, launch, shadowAngle, DEFAULT_TRACE } = await import('../src/physics/schwarzschild.ts');
+  const rays = [];
+  for (const r of [3, 8, 14, 40])
+    for (const k of [0, 0.5, 0.95, 0.99, 1.01, 1.05, 1.5, 2.5]) {
+      const angle = Math.min(shadowAngle(r) * k, 3);
+      // Tilted out of the plane, so all three coordinates are used
+      rays.push([r, 0, 0, 0, -Math.cos(angle), Math.sin(angle) * 0.6, Math.sin(angle) * 0.8, 0]);
+    }
+  const { stepSize, maxSteps, escapeRadius } = DEFAULT_TRACE;
+  const output = await onGpu(
+    page,
+    ['geodesic.wgsl'],
+    `let t = traceRay(a.xyz, launch(a.xyz, b.xyz), ${stepSize}, ${maxSteps}u, f32(${escapeRadius}));
+     result = vec4f(t.velocity, f32(t.fate) * 1000.0 + f32(t.steps));`,
+    rays,
+  );
+  const fates = ['captured', 'escaped', 'undecided'];
   const problems = [];
   let worst = 0;
   rays.forEach((ray, i) => {
-    const [x, y, z, code] = output.slice(i * 4, i * 4 + 4);
-    const cpu = traceRay(ray.position, launch(ray.position, ray.direction), DEFAULT_TRACE);
-    const fate = fates[Math.floor(code / 1000)];
+    const position = ray.slice(0, 3);
+    const cpu = traceRay(position, launch(position, ray.slice(4, 7)), DEFAULT_TRACE);
+    const gpu = output[i].slice(0, 3);
+    const fate = fates[Math.floor(output[i][3] / 1000)];
     if (fate !== cpu.fate) problems.push(`ray ${i}: ${fate} on the GPU, ${cpu.fate} on the CPU`);
     if (cpu.fate !== 'escaped') return;
-    const [a, b] = [Math.hypot(x, y, z), Math.hypot(...cpu.velocity)];
-    const apart = Math.hypot(...[x, y, z].map((v, k) => v / a - cpu.velocity[k] / b));
+    const [p, q] = [Math.hypot(...gpu), Math.hypot(...cpu.velocity)];
+    const apart = Math.hypot(...gpu.map((v, k) => v / p - cpu.velocity[k] / q));
     worst = Math.max(worst, apart);
     if (!(apart < 1e-3)) problems.push(`ray ${i}: directions ${apart} rad apart`);
   });
   check(`GPU integrator matches the tested one on ${rays.length} rays (at most ${worst.toExponential(1)} rad apart)`, problems.length === 0, problems.join('\n     '));
 }
 
+/** So do the formulas for the gas. */
+async function checkDiskFormulas(page) {
+  const disk = await import('../src/physics/disk.ts');
+  const inputs = [];
+  for (const r of [3.01, 4, 6, 11.5, 29]) for (const h of [-4, -1, 0, 2, 5]) inputs.push([r, h, 0, 0, 0, 0, 0, 0]);
+  const output = await onGpu(
+    page,
+    ['disk.wgsl'],
+    'result = vec4f(orbitalSpeed(a.x), farShift(a.x, a.y), temperatureProfile(a.x, 3.0), 0.0);',
+    inputs,
+  );
+  const worst = Math.max(
+    ...inputs.flatMap(([r, h], i) => {
+      const expected = [disk.orbitalSpeed(r), disk.shiftFactor(r, h, 1e12), disk.temperatureProfile(r, 3)];
+      return expected.map((value, k) => Math.abs(output[i][k] / value - 1));
+    }),
+  );
+  check(`GPU gas formulas match the tested ones (at most ${worst.toExponential(1)} off)`, worst < 2e-3);
+}
+
+/** The gas relies on noise with deviation 1 that changes equally fast in all directions. */
+async function checkNoise(page) {
+  const source = fs.readFileSync(path.join(__dirname, '../src/shaders/noise.wgsl'), 'utf8');
+  const { deviation, mean, roughness } = await page.evaluate(async (code) => {
+    const size = 128;
+    const adapter = await navigator.gpu.requestAdapter();
+    const device = await adapter.requestDevice();
+    const texture = device.createTexture({
+      dimension: '3d',
+      size: [size, size, size],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const floats = device.createBuffer({ size: size ** 3 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const copy = device.createBuffer({ size: size ** 3 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const pipeline = (text) =>
+      device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code: text }) } });
+    const [fill, read] = await Promise.all([
+      pipeline(code),
+      pipeline(`@group(0) @binding(0) var field: texture_3d<f32>;
+        @group(0) @binding(1) var<storage, read_write> values: array<f32>;
+        @compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
+          values[id.x + ${size}u * (id.y + ${size}u * id.z)] = textureLoad(field, id, 0).x;
+        }`),
+    ]);
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    for (const [p, resources] of [[fill, [texture.createView()]], [read, [texture.createView(), { buffer: floats }]]]) {
+      pass.setPipeline(p);
+      pass.setBindGroup(0, device.createBindGroup({
+        layout: p.getBindGroupLayout(0),
+        entries: resources.map((resource, binding) => ({ binding, resource })),
+      }));
+      pass.dispatchWorkgroups(size / 4, size / 4, size / 4);
+    }
+    pass.end();
+    encoder.copyBufferToBuffer(floats, 0, copy, 0, size ** 3 * 4);
+    device.queue.submit([encoder.finish()]);
+    await copy.mapAsync(GPUMapMode.READ);
+    const v = new Float32Array(copy.getMappedRange());
+    const average = (f) => { let sum = 0; for (let i = 0; i < v.length; i++) sum += f(v[i], i); return sum / v.length; };
+    const mean = average((x) => x);
+    // Mean square change between neighbours along each axis, with wrap-around
+    const coordinate = (i, axis) => Math.floor(i / size ** axis) % size;
+    const roughness = [0, 1, 2].map((axis) => {
+      const stride = size ** axis;
+      return average((x, i) => (x - v[i + (coordinate(i, axis) === size - 1 ? stride - size * stride : stride)]) ** 2);
+    });
+    return { mean, deviation: Math.sqrt(average((x) => (x - mean) ** 2)), roughness };
+  }, source);
+  const info = `deviation ${deviation.toFixed(3)}, mean ${mean.toFixed(3)}, change per texel ${roughness.map((r) => r.toFixed(4)).join(' ')}`;
+  const even = Math.max(...roughness) / Math.min(...roughness) < 1.15;
+  check(`noise is even in all directions (${info})`, even && Math.abs(deviation - 1) < 0.1 && Math.abs(mean) < 0.05, info);
+}
+
 /** Independent of each other, so they run at the same time. */
 const scenarios = {
+  async doppler(open) {
+    const page = await open({ width: 420, height: 290 });
+    // The hole is right of the middle, so both strips lie on the disk beside it
+    const sides = async () => {
+      const { at } = await picture(page);
+      const mean = (x0, x1) => {
+        let sum = 0;
+        for (let y = 120; y < 160; y++) for (let x = x0; x < x1; x++) sum += at(x, y)[1];
+        return sum / (40 * (x1 - x0));
+      };
+      return mean(110, 170) / mean(315, 375);
+    };
+    await settled(page);
+    const moving = await sides();
+    await press(page, 'Open panel');
+    await press(page, 'Doppler and redshift');
+    await press(page, 'Close panel');
+    await settled(page);
+    const still = await sides();
+    const info = `left over right: ${moving.toFixed(2)} with it, ${still.toFixed(2)} without`;
+    check(`approaching gas is brighter only with the Doppler effect (${info})`, moving > 1.4 * still && still > 0.6 && still < 1.6, info);
+    await page.close();
+  },
+
   async integrator(open) {
-    await checkIntegrator(await open({ path: 'empty' }));
+    const page = await open({ path: 'empty' });
+    await checkIntegrator(page);
+    await checkDiskFormulas(page);
+    await checkNoise(page);
   },
 
   async drawing(open) {
     const page = await open({ width: 480, height: 330, scale: 2 });
     await running(page);
     await noErrors(page, 'starts without an error');
+    const { width, height } = await picture(page);
+    check('canvas has one pixel per device pixel', width === 960 && height === 660, `${width} × ${height}`);
     const readout = await page.locator('.readout').innerText();
-    check('canvas has one pixel per device pixel', readout.includes('960 × 660'), readout);
+    check('readout shows the traced resolution', readout.includes('720 × 495'), readout);
     await press(page, 'Open panel');
     await press(page, 'Steps per ray');
     await settled(page);
     await checkShadow(await picture(page), 'landscape');
     await page.setViewportSize({ width: 330, height: 480 });
-    await page.waitForFunction(() => document.querySelector('.readout').textContent.includes('660 × 960'));
+    await page.waitForFunction(() => document.querySelector('.readout').textContent.includes('495 × 720'));
     await settled(page);
     await checkShadow(await picture(page), 'portrait');
     await noErrors(page, 'no error after the rotation');
@@ -345,17 +483,17 @@ const scenarios = {
 
 /** Only with a folder for the pictures, because full resolution is slow in software. */
 const pictures = {
-  async fullResolution(open) {
-    const page = await open({ scale: 2 });
+  async scene(open) {
+    const page = await open({ scale: Number(process.argv[3] ?? 1) });
     await page.evaluate(() => window.nextFrames(1));
-    await shot(page, 'sky');
+    await shot(page, 'scene');
   },
   async panel(open) {
     const page = await open({ width: 834, height: 700 });
     await press(page, 'Open panel');
-    await press(page, 'Predicted edge');
+    await press(page, 'Doppler and redshift');
     await settled(page);
-    await shot(page, 'panel');
+    await shot(page, 'without-doppler');
   },
 };
 
@@ -379,11 +517,14 @@ async function main() {
     return page;
   }
 
-  await Promise.all(
-    Object.entries(SHOTS ? pictures : scenarios).map(([name, run]) =>
-      run(open).catch((error) => check(`${name} ran to the end`, false, error.message)),
-    ),
-  );
+  const queue = Object.entries(SHOTS ? pictures : scenarios).filter(([name]) => !ONLY || name === ONLY);
+  const worker = async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const [name, run] = next;
+      await run(open).catch((error) => check(`${name} ran to the end`, false, error.message));
+    }
+  };
+  await Promise.all(Array.from({ length: AT_ONCE }, worker));
   await browser.close();
 }
 

@@ -8,19 +8,41 @@ struct View {
   escapeRadius: f32,
   forward: vec3f,
   exposure: f32,
+  // Of the traced picture, which can differ from the canvas
   resolution: vec2f,
   tanHalf: vec2f,
   showSteps: f32,
   // Angle of the predicted shadow edge, or 0 when it is not drawn
   markedAngle: f32,
   frame: f32,
-  pad: f32,
+  // Observed frequency over that far away, for light reaching the camera
+  observerShift: f32,
+  diskInner: f32,
+  diskOuter: f32,
+  // Scale height over radius
+  diskThickness: f32,
+  // Optical depth straight through the disk
+  diskDensity: f32,
+  // Maximum over the disk, in kelvin
+  diskTemperature: f32,
+  diskBrightness: f32,
+  diskSamples: f32,
+  turbulenceDetail: f32,
+  // 1 with Doppler effect and redshift, 0 without
+  beaming: f32,
+  canvasScale: f32,
+  pad: vec2f,
+  // Two turbulence patterns: seed in xyz, age in w
+  flow: array<vec4f, 2>,
+  flowWeight: vec4f,
 }
+
+@group(0) @binding(0) var<uniform> view: View;
 
 const PI = 3.141592653589793;
 
 /// Direction seen through a pixel, for an observer at rest.
-fn pixelDirection(view: View, pixel: vec2f) -> vec3f {
+fn pixelDirection(pixel: vec2f) -> vec3f {
   let ndc = vec2f(2.0, -2.0) * pixel / view.resolution + vec2f(-1.0, 1.0);
   let p = ndc * view.tanHalf;
   return normalize(view.forward + p.x * view.right + p.y * view.up);

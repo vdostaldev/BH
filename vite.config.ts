@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process';
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 
 function commit(): string {
   if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA.slice(0, 7);
@@ -19,6 +19,7 @@ export default defineConfig({
     __BUILD_COMMIT__: JSON.stringify(commit()),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString().slice(0, 16).replace('T', ' ')),
   },
+  test: { include: ['test/**/*.test.ts'] },
   build: {
     target: 'es2022',
     // Errors are read on the iPad without dev tools, so stack traces must name real functions

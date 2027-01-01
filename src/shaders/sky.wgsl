@@ -5,9 +5,9 @@
 // each star is spread over exactly that shape. Magnified stars therefore get
 // brighter and stretch into arcs without any special case.
 
-@group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var skyDirection: texture_2d<f32>;
 @group(0) @binding(2) var light: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> blackbody: array<vec4f>;
 @group(0) @binding(3) var radiance: texture_storage_2d<rgba16float, write>;
 
 // Spread of a star in pixels, and its true size in radians
@@ -151,11 +151,9 @@ fn fromFace(uv: vec2f, face: u32) -> vec3f {
   }
 }
 
+/// Most stars are cooler than the sun, the few hot ones are seen from far away
 fn starColour(u: f32) -> vec3f {
-  let cool = vec3f(1.45, 0.92, 0.52);
-  let white = vec3f(1.05, 1.0, 0.94);
-  let hot = vec3f(0.78, 0.96, 1.42);
-  return select(mix(white, hot, (u - 0.55) / 0.45), mix(cool, white, u / 0.55), u < 0.55);
+  return blackbodyColour(3200.0 * pow(4.6, pow(u, 1.25)));
 }
 
 struct Coverage {

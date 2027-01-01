@@ -3,11 +3,11 @@ import type { ErrorLog } from './core/errorLog';
 import { FrameGate } from './core/frameGate';
 import { FrameStats, detectDisplayRate } from './core/frameStats';
 import { poseAt } from './core/scene';
+import { DEFAULT_SETTINGS, type Settings } from './core/settings';
 import { StartupError, createGpuContext, type GpuContext } from './gpu/context';
 import { ShaderError, compileShader } from './gpu/shader';
 import { Renderer } from './gpu/renderer';
 import { GpuTimer } from './gpu/timer';
-import { DEFAULT_TRACE } from './physics/schwarzschild';
 
 const LONGEST_STEP_MS = 100;
 const FRAMES_IN_FLIGHT = 2;
@@ -22,7 +22,9 @@ export function logException(log: ErrorLog, error: unknown): void {
 /** Owns the GPU device, the frame loop and the numbers shown in the readout. */
 export class App {
   gpu: GpuContext | null = null;
+  /** Size of the traced picture. */
   size: PixelSize = { width: 0, height: 0 };
+  settings: Settings = { ...DEFAULT_SETTINGS };
   view = { showSteps: false, markShadow: false };
   private timer: GpuTimer | null = null;
   private renderer: Renderer | null = null;
@@ -30,13 +32,14 @@ export class App {
   private frameRequest = 0;
   private lastTime: number | null = null;
   private seconds = 0;
+  private flowTime = 0;
   private starting = false;
   private gate = new FrameGate(FRAMES_IN_FLIGHT);
   private readonly displayStats = new FrameStats(1000);
   private readonly drawnStats = new FrameStats(1000);
 
   constructor(
-    private readonly canvas: HTMLCanvasElement,
+    readonly canvas: HTMLCanvasElement,
     private readonly log: ErrorLog,
     private readonly onStateChange: () => void,
   ) {
@@ -151,25 +154,29 @@ export class App {
     this.displayStats.push(time);
     if (!gate.enter()) return;
     this.drawnStats.push(time);
-    if (this.lastTime !== null) this.seconds += Math.min(time - this.lastTime, LONGEST_STEP_MS) / 1000;
+    if (this.lastTime !== null) {
+      const elapsed = Math.min(time - this.lastTime, LONGEST_STEP_MS) / 1000;
+      this.seconds += elapsed;
+      this.flowTime += elapsed * this.settings.flowSpeed;
+    }
     this.lastTime = time;
 
     const box = this.canvas.getBoundingClientRect();
-    const size = fitCanvas(
-      box.width,
-      box.height,
-      window.devicePixelRatio,
-      gpu.device.limits.maxTextureDimension2D,
-    );
-    if (size.width !== this.size.width || size.height !== this.size.height) {
-      this.canvas.width = size.width;
-      this.canvas.height = size.height;
-      renderer.resize(size);
-      this.size = size;
+    const limit = gpu.device.limits.maxTextureDimension2D;
+    const shown = fitCanvas(box.width, box.height, window.devicePixelRatio, limit);
+    const traced = fitCanvas(shown.width, shown.height, this.settings.renderScale, limit);
+    if (shown.width !== this.canvas.width || shown.height !== this.canvas.height) {
+      this.canvas.width = shown.width;
+      this.canvas.height = shown.height;
+    }
+    if (traced.width !== this.size.width || traced.height !== this.size.height) {
+      renderer.resize(traced);
+      this.size = traced;
     }
     renderer.draw(
       canvasContext.getCurrentTexture().createView(),
-      { pose: poseAt(this.seconds), trace: DEFAULT_TRACE, exposure: 1, ...this.view },
+      shown.width,
+      { pose: poseAt(this.seconds), settings: this.settings, flowTime: this.flowTime, ...this.view },
       timer,
     );
     // Rejects only when the device is lost, which is reported elsewhere

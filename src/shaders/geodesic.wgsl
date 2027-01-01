@@ -5,6 +5,14 @@ const CAPTURED = 0u;
 const ESCAPED = 1u;
 const UNDECIDED = 2u;
 
+const TRAVELLING = 3u;
+const ABSORBED = 4u;
+
+struct Ray {
+  x: vec3f,
+  v: vec3f,
+}
+
 struct TraceResult {
   velocity: vec3f,
   fate: u32,
@@ -27,30 +35,42 @@ fn launch(x: vec3f, direction: vec3f) -> vec3f {
   return outward * radial + (direction - outward * radial) / sqrt(1.0 - 1.0 / r);
 }
 
-fn traceRay(start: vec3f, startVelocity: vec3f, stepSize: f32, maxSteps: u32, escapeRadius: f32) -> TraceResult {
-  var x = start;
-  var v = startVelocity;
-  let h = cross(x, v);
-  let h2 = dot(h, h);
-  for (var steps = 0u; steps < maxSteps; steps++) {
-    let r = length(x);
-    let inward = dot(x, v) < 0.0;
-    // No light ray turns around inside the photon sphere, so this one is lost
-    if (r < 1.0 || (r < 1.5 && inward)) {
-      return TraceResult(v, CAPTURED, steps);
-    }
-    if (r >= escapeRadius && !inward) {
-      return TraceResult(v, ESCAPED, steps);
-    }
-    // Classical RK4 for x'' = a(x)
-    let dt = stepLength(r, stepSize);
-    let half = 0.5 * dt;
-    let k1 = acceleration(x, h2);
-    let k2 = acceleration(x + half * v, h2);
-    let k3 = acceleration(x + half * v + half * half * k1, h2);
-    let k4 = acceleration(x + dt * v + dt * half * k2, h2);
-    x += dt * v + dt * dt / 6.0 * (k1 + k2 + k3);
-    v += dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4);
+fn fateOf(ray: Ray, r: f32, escapeRadius: f32) -> u32 {
+  let inward = dot(ray.x, ray.v) < 0.0;
+  // No light ray turns around inside the photon sphere, so this one is lost
+  if (r < 1.0 || (r < 1.5 && inward)) {
+    return CAPTURED;
   }
-  return TraceResult(v, UNDECIDED, maxSteps);
+  if (r >= escapeRadius && !inward) {
+    return ESCAPED;
+  }
+  return TRAVELLING;
+}
+
+/// One classical RK4 step for x'' = a(x). h2 is a constant of the motion.
+fn advance(ray: Ray, h2: f32, dt: f32) -> Ray {
+  let half = 0.5 * dt;
+  let k1 = acceleration(ray.x, h2);
+  let k2 = acceleration(ray.x + half * ray.v, h2);
+  let k3 = acceleration(ray.x + half * ray.v + half * half * k1, h2);
+  let k4 = acceleration(ray.x + dt * ray.v + dt * half * k2, h2);
+  return Ray(
+    ray.x + dt * ray.v + dt * dt / 6.0 * (k1 + k2 + k3),
+    ray.v + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4),
+  );
+}
+
+/// The bare loop, without anything in the way of the ray.
+fn traceRay(start: vec3f, velocity: vec3f, stepSize: f32, maxSteps: u32, escapeRadius: f32) -> TraceResult {
+  var ray = Ray(start, velocity);
+  let h = cross(start, velocity);
+  for (var steps = 0u; steps < maxSteps; steps++) {
+    let r = length(ray.x);
+    let fate = fateOf(ray, r, escapeRadius);
+    if (fate != TRAVELLING) {
+      return TraceResult(ray.v, fate, steps);
+    }
+    ray = advance(ray, dot(h, h), stepLength(r, stepSize));
+  }
+  return TraceResult(ray.v, UNDECIDED, maxSteps);
 }

@@ -16,6 +16,13 @@ export class Panel {
       'scroll',
       el('h1', '', 'Event Horizon Bench'),
       el('p', '', 'Every pixel is one light ray, followed backwards from the camera around the black hole.'),
+      el('h2', '', 'Motion and gravity in the light'),
+      el('p', '', 'The side of the disk that comes towards you is brighter and bluer. Switch this off to see the same gas without it.'),
+      el(
+        'div',
+        'actions',
+        toggleButton('Doppler and redshift', (on) => (app.settings.beaming = on), app.settings.beaming),
+      ),
       el('h2', '', 'Check the shadow'),
       el('p', '', 'Dashes mark where theory puts the edge. The step view shows the work per ray: brighter rays took more steps, red ones fell in.'),
       el(
