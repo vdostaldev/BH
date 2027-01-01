@@ -21,14 +21,15 @@ const TRAIL = 1.7;
 fn turbulence(p: vec3f, r: f32, height: f32) -> vec2f {
   var sum = vec2f(0.0);
   let out = OUTWARD * log(r);
-  let angularSpeed = orbitalSpeed(r);
+  let across = length(p.xz);
+  let angularSpeed = orbitalSpeed(r, view.spin);
   for (var i = 0u; i < 2u; i++) {
     let layer = view.flow[i];
     let turned = angularSpeed * layer.w - TRAIL * log(r);
     let s = sin(turned);
     let c = cos(turned);
     // Where this gas was when the pattern was new
-    let origin = vec2f(p.x * c - p.z * s, p.z * c + p.x * s) / r;
+    let origin = vec2f(p.x * c - p.z * s, p.z * c + p.x * s) / across;
     var q = vec3f(origin * AROUND, out + 0.03 * height) + layer.xyz;
     let coarse = textureSampleLevel(noiseField, noiseSampler, q, 0.0);
     var value = coarse.xy;
@@ -46,8 +47,8 @@ fn turbulence(p: vec3f, r: f32, height: f32) -> vec2f {
 /// Adds the light met between two points of a ray. `light.rgb` is the light so
 /// far, `light.a` the share of light from further back that still gets through.
 fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: ptr<function, vec4f>) {
-  let ra = length(a.x.xz);
-  let rb = length(b.x.xz);
+  let ra = gasRadius(a.x, view.spin);
+  let rb = gasRadius(b.x, view.spin);
   let largest = min(max(ra, rb), view.diskOuter);
   let edge = LAYER * view.diskThickness * largest;
   let lowest = select(min(abs(a.x.y), abs(b.x.y)), 0.0, a.x.y * b.x.y < 0.0);
@@ -75,7 +76,7 @@ fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: 
 
   for (var i = 0.0; i < count; i += 1.0) {
     let p = between(a, b, dt, from_ + (i + jitter) * ds);
-    let r = length(p.xz);
+    let r = gasRadius(p, view.spin);
     if (r <= view.diskInner || r >= view.diskOuter) {
       continue;
     }
@@ -91,7 +92,7 @@ fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: 
     let clumps = exp(1.15 * n.x - 0.8);
     let density = edges * clumps * exp(-0.5 * height * height);
 
-    let far = mix(1.0, farShift(r, angularMomentum), view.beaming);
+    let far = mix(1.0, farShift(r, angularMomentum, view.spin), view.beaming);
     let g = mix(1.0, far * observerShift, view.beaming);
     // Optical depth in the frame of the gas: affine length times emitted frequency
     let depth = view.diskDensity / (2.5066 * scaleHeight) * density * dt * ds / far;

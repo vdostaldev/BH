@@ -18,7 +18,7 @@ export function experimentsPanel(experiments: Experiments): HTMLElement {
       '',
       'In photon mode, drag across the picture to fire light rays. Red ones fall in, pale ones escape. The small circle is the horizon.',
     ),
-    el('p', '', 'In free fall the camera drops through the horizon, which takes about 20 seconds. Drag to look around.'),
+    el('p', '', 'In free fall the camera drops through the horizon, which takes about 20 seconds. Drag to look around. It needs a hole without spin.'),
     el(
       'div',
       'actions',

@@ -15,9 +15,11 @@ import {
 } from '../core/tiles';
 import type { ExperimentsFrame } from '../experiments';
 import { blackbodyTable } from '../physics/blackbody';
-import { ISCO, orbitalSpeed } from '../physics/disk';
 import { hovering, movingShadowAngle } from '../physics/fall';
+import { ISCO } from '../physics/disk';
 import { flowLayers } from '../physics/flow';
+import { iscoRadius, orbitalSpeed, restEnergy } from '../physics/kerr';
+import { EDGE_ENTRIES, shadowEdge } from '../physics/shadowEdge';
 import blackbodySource from '../shaders/blackbody.wgsl?raw';
 import diskSource from '../shaders/disk.wgsl?raw';
 import cloudSource from '../shaders/cloud.wgsl?raw';
@@ -25,6 +27,7 @@ import cloudCommonSource from '../shaders/cloudCommon.wgsl?raw';
 import countSource from '../shaders/count.wgsl?raw';
 import gasSource from '../shaders/gas.wgsl?raw';
 import geodesicSource from '../shaders/geodesic.wgsl?raw';
+import kerrSource from '../shaders/kerr.wgsl?raw';
 import noiseSource from '../shaders/noise.wgsl?raw';
 import observerSource from '../shaders/observer.wgsl?raw';
 import octahedralSource from '../shaders/octahedral.wgsl?raw';
@@ -39,7 +42,7 @@ import { buildPipeline, compileShader } from './shader';
 import { StepCounter } from './stepCounter';
 import type { GpuTimer, Reading } from './timer';
 
-const VIEW_FLOATS = 64;
+const VIEW_FLOATS = 64 + EDGE_ENTRIES;
 const NOISE_SIZE = 128;
 const BLACKBODY_ENTRIES = 256;
 /** Far enough for the remaining deflection to be much smaller than a pixel. */
@@ -51,6 +54,9 @@ const PART_BYTES = 32;
 const PART_STRIDE = 256;
 /** Share of a new frame in the running mean of the GPU speed. */
 const SPEED_UPDATE = 0.2;
+
+/** Turbulence lives as long as shear at this radius allows, or at the inner edge if that is further out. */
+const FLOW_RADIUS = 1.6;
 
 export interface Frame {
   pose: Pose;
@@ -78,6 +84,8 @@ interface TracePipelines {
   plain: GPUComputePipeline;
   counting: GPUComputePipeline;
   clouds: GPUComputePipeline;
+  spinning: GPUComputePipeline;
+  spinningClouds: GPUComputePipeline;
 }
 
 /** Made once per device and shared by all frames. */
@@ -143,6 +151,7 @@ export class Renderer {
           viewSource,
           octahedralSource,
           geodesicSource,
+          kerrSource,
           observerSource,
           diskSource,
           blackbodySource,
@@ -192,13 +201,15 @@ export class Renderer {
           compute: { module: trace, entryPoint: 'main', constants },
         }),
       );
-    const [clouds, lines, noisePipeline, plain, counting, withClouds, skyPipeline] = await Promise.all([
+    const [clouds, lines, noisePipeline, plain, counting, withClouds, spinning, spinningClouds, skyPipeline] = await Promise.all([
       CloudMap.create(device),
       PhotonLines.create(device, canvasFormat),
       build('noise.wgsl', noise, [write(0, 'rgba16float', '3d')]),
       buildTrace({}),
       buildTrace({ COUNTING: 1 }),
       buildTrace({ CLOUDS: 1 }),
+      buildTrace({ SPINNING: 1 }),
+      buildTrace({ SPINNING: 1, CLOUDS: 1 }),
       build(
         'sky.wgsl',
         sky,
@@ -218,7 +229,7 @@ export class Renderer {
       createAssets(device, noisePipeline),
       clouds,
       lines,
-      { plain, counting, clouds: withClouds },
+      { plain, counting, clouds: withClouds, spinning, spinningClouds },
       counter,
       skyPipeline,
       post,
@@ -275,7 +286,7 @@ export class Renderer {
     if (!motion.usable) this.samples = 0;
     // The step view skips the temporal pass, so nothing fits the frame after it
     if (frame.showSteps) this.motion.forget();
-    this.clouds.update(frame.experiments?.clouds ?? []);
+    this.clouds.update(frame.experiments?.clouds ?? [], settings.spin);
     const parts = this.writeParts(tiles, samples, frame.showSteps);
     this.writeView(frame, camera, motion, canvasWidth, samples);
     const now = (this.frames % 2) as 0 | 1;
@@ -294,9 +305,7 @@ export class Renderer {
       encoder = device.createCommandEncoder();
     };
     this.clouds.draw(encoder);
-    const { plain, counting: withCounter, clouds: withClouds } = this.tracePipelines;
-    const hasClouds = this.clouds.range[1] > 0 && !frame.showSteps;
-    const tracePipeline = counting ? withCounter : hasClouds ? withClouds : plain;
+    const tracePipeline = this.tracePipelines[this.variant(frame, counting)];
     if (counting) this.counter.clear(encoder);
     for (let sample = 0; sample < samples; sample++) {
       if (sample > 0) submit();
@@ -342,6 +351,14 @@ export class Renderer {
     // Reading fails only when the device is lost, which is reported elsewhere
     const steps = ticket ? this.counter.read(ticket).catch(() => null) : Promise.resolve(null);
     return { timing, steps, submits };
+  }
+
+  /** Steps are counted only in the benchmark, where the hole has no spin and there are no clouds. */
+  private variant(frame: Frame, counting: boolean): keyof TracePipelines {
+    if (counting) return 'counting';
+    const hasClouds = this.clouds.range[1] > 0 && !frame.showSteps;
+    if (frame.settings.spin > 0) return hasClouds ? 'spinningClouds' : 'spinning';
+    return hasClouds ? 'clouds' : 'plain';
   }
 
   private allocate(): void {
@@ -418,11 +435,18 @@ export class Renderer {
   private writeView(frame: Frame, camera: Camera, motion: Motion, canvasWidth: number, samples: number): void {
     const { width, height } = this.size;
     const { settings, pose, experiments } = frame;
+    const { spin } = settings;
     const moving = experiments?.motion ?? hovering(pose.distance);
     // The step view shows work and not light, so it does not get darker during a fall
     const brightness = frame.showSteps ? 1 : (experiments?.brightness ?? 1);
-    const inner = ISCO;
-    const flow = flowLayers(frame.flowTime, orbitalSpeed(inner));
+    const inner = iscoRadius(spin);
+    // The same supply of gas heats each radius as before (T goes with r^-3/4), and spin
+    // only adds a hotter inner part. Its light would grow with closer^3 and drown the
+    // rest, so the exposure makes up for a third of these stops.
+    const closer = ISCO / inner;
+    // With a lot of spin the innermost gas is so fast that patterns torn apart at its
+    // pace would flicker everywhere else
+    const flow = flowLayers(frame.flowTime, orbitalSpeed(Math.max(inner, FLOW_RADIUS), spin));
     const last = subpixel(this.samples + samples - 1);
     this.viewData.set([
       ...camera.position, settings.stepSize,
@@ -433,11 +457,11 @@ export class Renderer {
       frame.showSteps ? 1 : 0,
       frame.markShadow ? movingShadowAngle(pose.distance, moving) : 0,
       this.frames % 4096,
-      moving.energy,
+      spin > 0 ? restEnergy(camera.position, spin) : moving.energy,
       inner, settings.diskOuterRadius, settings.diskThickness,
       frame.showSteps ? 0 : settings.diskDensity,
-      settings.diskTemperature, DISK_BRIGHTNESS, settings.diskSamples, settings.turbulenceDetail,
-      settings.beaming ? 1 : 0, width / canvasWidth, moving.infall, 0,
+      settings.diskTemperature * closer ** 0.75, DISK_BRIGHTNESS * closer ** 2, settings.diskSamples, settings.turbulenceDetail,
+      settings.beaming ? 1 : 0, width / canvasWidth, spin > 0 ? 0 : moving.infall, spin,
       ...flow.flatMap((layer) => [...layer.seed, layer.age]),
       ...flow.map((layer) => layer.weight), 0, 0,
       ...last, ...this.previousSubpixel,
@@ -445,6 +469,7 @@ export class Renderer {
       settings.bloom, this.grain, motion.holeShift, this.clouds.range[0],
       this.clouds.range[1], 0, 0, 0,
     ]);
+    if (frame.markShadow && spin > 0) this.viewData.set(shadowEdge(camera.position, spin), VIEW_FLOATS - EDGE_ENTRIES);
     this.previousSubpixel = last;
     this.device.queue.writeBuffer(this.assets.view, 0, this.viewData);
   }

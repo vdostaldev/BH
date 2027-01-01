@@ -9,6 +9,7 @@ import type { Settings } from './core/settings';
 import { MOST_CLOUDS, advanceCloud, dropCloud, pick, type Cloud } from './physics/cloud';
 import { fallAt, hovering, type Motion } from './physics/fall';
 import { launchFan, summarise, type Photon } from './physics/photons';
+import { radiusAt } from './physics/kerr';
 import type { Vec3 } from './physics/schwarzschild';
 
 /** CSS pixels from the top left corner of the canvas. */
@@ -26,6 +27,8 @@ export interface Fan {
   /** Since it was fired, in rs/c. Nothing beyond it is drawn. */
   time: number;
   opacity: number;
+  /** Of the hole, which decides how large the horizon is. */
+  spin: number;
 }
 
 /** What the renderer needs to know, besides the settings. */
@@ -62,10 +65,13 @@ const LIGHT_SPEED = 4;
 /** In seconds, after the last ray has arrived or left. */
 const FAN_STAYS = 4;
 const FAN_FADES = 1.5;
+/** How long a message stays, in seconds. */
+const NOTICE_STAYS = 6;
 
 interface FiredFan {
   photons: Photon[];
   normal: Vec3;
+  spin: number;
   /** When each ray has reached the horizon or has left the scene. */
   arrivals: number[];
   time: number;
@@ -79,7 +85,7 @@ export class Experiments {
   private clouds: Cloud[] = [];
   private fan: FiredFan | null = null;
   private aim: { photons: [Photon]; normal: Vec3 } | null = null;
-  private refused = false;
+  private notice: { text: string; left: number } | null = null;
   private fall: { start: Pose; seconds: number; look: Look; drag: Look } | null = null;
   private current: { pose: Pose; motion: Motion } | null = null;
 
@@ -90,7 +96,7 @@ export class Experiments {
   set photonMode(on: boolean) {
     this.photonModeOn = on;
     this.aim = null;
-    this.refused = false;
+    this.notice = null;
   }
 
   /** From the start of a fall until the reset, also while the picture is black. */
@@ -100,6 +106,10 @@ export class Experiments {
 
   startFall(): void {
     if (this.fall || !this.input) return;
+    if (this.input.settings.spin > 0) {
+      this.say('Free fall works only without spin. Set Spin to 0 first.');
+      return;
+    }
     this.fan = null;
     this.aim = null;
     this.fall = { start: this.input.orbit, seconds: 0, look: { right: 0, up: 0 }, drag: { right: 0, up: 0 } };
@@ -116,9 +126,9 @@ export class Experiments {
     const { width, height, settings } = this.input;
     const { pose, motion } = this.current;
     const [ndcX, ndcY] = this.toNdc({ x, y });
-    const hit = pick(pose, width / height, ndcX, ndcY, settings.diskOuterRadius, motion);
+    const hit = pick(pose, width / height, ndcX, ndcY, settings.diskOuterRadius, motion, settings.spin);
     if (!hit) return false;
-    this.clouds.push(dropCloud(Math.hypot(hit[0], hit[2]), Math.atan2(hit[0], hit[2])));
+    this.clouds.push(dropCloud(radiusAt(hit, settings.spin), Math.atan2(hit[0], hit[2]), { spin: settings.spin }));
     if (this.clouds.length > MOST_CLOUDS) this.clouds.shift();
     return true;
   }
@@ -148,12 +158,15 @@ export class Experiments {
     }
     const direction = to.map((v, i) => v - from[i]!) as Vec3;
     const normal = camera.position;
-    const photons = launchFan(from, direction, normal, RAYS);
-    this.refused = photons.length === 0;
+    const { spin } = this.input.settings;
+    const photons = launchFan(from, direction, normal, RAYS, spin);
+    const refused = photons.length === 0;
+    this.notice = null;
+    if (refused) this.say('No light gets out of there. Start the drag outside the hole.');
     const scene = Math.max(this.current.pose.distance, 1.2 * Math.hypot(...from));
-    this.fan = this.refused
+    this.fan = refused
       ? null
-      : { photons, normal, arrivals: photons.map((photon) => arrival(photon, scene)), time: 0, done: 0 };
+      : { photons, normal, spin, arrivals: photons.map((photon) => arrival(photon, scene)), time: 0, done: 0 };
     return true;
   }
 
@@ -161,6 +174,8 @@ export class Experiments {
   step(input: StepInput): ExperimentsFrame {
     const { seconds, orbit, settings } = input;
     this.input = input;
+    if (settings.spin > 0) this.fall = null;
+    if (this.notice && (this.notice.left -= seconds) <= 0) this.notice = null;
     let gasTime = seconds * settings.flowSpeed;
     let pose = orbit;
     let motion = hovering(orbit.distance);
@@ -177,7 +192,7 @@ export class Experiments {
     }
     this.current = { pose, motion };
 
-    if (gasTime > 0) for (const cloud of this.clouds) advanceCloud(cloud, gasTime);
+    if (gasTime > 0) for (const cloud of this.clouds) advanceCloud(cloud, gasTime, settings.spin);
     this.clouds = this.clouds.filter((cloud) => cloud.left > 0);
     this.advanceFan(seconds, settings.flowSpeed || LIGHT_SPEED);
     return { pose, motion, brightness, gasTime, clouds: this.clouds, fan: this.visibleFan(), width: input.width };
@@ -194,13 +209,17 @@ export class Experiments {
         `speed  ${(motion.infall / motion.energy).toFixed(3)} c${inside ? ', nothing can hover here' : ''}`,
       ];
     }
-    if (this.refused) return ['No light gets out of there. Start the drag outside the hole.'];
+    if (this.notice) return [this.notice.text];
     if (!this.fan) return null;
     const { photons, arrivals, time } = this.fan;
     const { captured, escaped, largestBending } = summarise(photons.filter((_, i) => arrivals[i]! <= time));
     if (captured + escaped === 0) return [`${photons.length} rays on their way`];
     const bending = `, largest bending ${((largestBending * 180) / Math.PI).toFixed(0)}°`;
     return [`${captured} fell in, ${escaped} escaped${escaped ? bending : ''}`];
+  }
+
+  private say(text: string): void {
+    this.notice = { text, left: NOTICE_STAYS };
   }
 
   private advanceFan(seconds: number, lightSpeed: number): void {
@@ -213,10 +232,10 @@ export class Experiments {
   }
 
   private visibleFan(): Fan | null {
-    if (this.aim) return { ...this.aim, time: 1, opacity: 1 };
+    if (this.aim) return { ...this.aim, time: 1, opacity: 1, spin: this.input!.settings.spin };
     if (!this.fan) return null;
-    const { photons, normal, time, done } = this.fan;
-    return { photons, normal, time, opacity: Math.min(1, (FAN_STAYS + FAN_FADES - done) / FAN_FADES) };
+    const { photons, normal, spin, time, done } = this.fan;
+    return { photons, normal, spin, time, opacity: Math.min(1, (FAN_STAYS + FAN_FADES - done) / FAN_FADES) };
   }
 
   /** The picture follows the finger. */

@@ -5,11 +5,20 @@
 // a readable texture instead and the real pixels are checked.
 // Needs Playwright to be installed: npm run smoke
 // Pictures only, for judging by eye: npm run smoke -- <folder> [pixel ratio]
+const { registerHooks } = require('node:module');
 const { chromium } = require('playwright');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+
+// The sources import each other without the file ending, which only the bundler understands
+registerHooks({
+  resolve(name, { parentURL, ...context }, next) {
+    const bare = name.startsWith('.') && !name.endsWith('.ts') && parentURL?.endsWith('.ts');
+    return next(bare ? `${name}.ts` : name, { parentURL, ...context });
+  },
+});
 
 const DIST = path.join(__dirname, '..', 'dist');
 const ONLY = process.env.ONLY; // name of a single scenario
@@ -291,7 +300,7 @@ async function checkDiskFormulas(page) {
   const output = await onGpu(
     page,
     ['disk.wgsl'],
-    'result = vec4f(orbitalSpeed(a.x), farShift(a.x, a.y), temperatureProfile(a.x, 3.0), 0.0);',
+    'result = vec4f(orbitalSpeed(a.x, 0.0), farShift(a.x, a.y, 0.0), temperatureProfile(a.x, 3.0), 0.0);',
     inputs,
   );
   const worst = Math.max(
@@ -577,6 +586,74 @@ const scenarios = {
     const info = `beside the disk ${dark.toFixed(1)} without, ${lit.toFixed(1)} with it; whole picture × ${total.toFixed(3)}`;
     check(`bloom spreads light without adding any (${info})`, lit > dark + 1 && lit < 30 && Math.abs(total - 1) < 0.03, info);
     await noErrors(page, 'no error with tiles and bloom');
+    await page.close();
+  },
+
+  /** The gas and the shadow of a spinning hole, each against something known. */
+  async spinning(open) {
+    const { shadowEdge } = await import('../src/physics/shadowEdge.ts');
+    const { orbitCamera } = await import('../src/core/camera.ts');
+    const page = await openSteady(open);
+    const render = async (spin) => {
+      await restart(page, { spin });
+      await advance(page, 4, { ms: 20 });
+      return picture(page);
+    };
+    const [still, slow, fast] = [await render(0), await render(0.002), await render(0.9)];
+    const [same, different] = [apart(still, slow), apart(still, fast)];
+    check(
+      `with next to no spin the picture is that of the other equation (${same.toFixed(2)} of 255 apart, with spin 0.9 ${different.toFixed(0)})`,
+      same < 2.5 && different > 10,
+    );
+
+    for (const spin of [0.5, 0.998]) {
+      await page.evaluate(() => Object.assign(window.app.view, { showSteps: true, markShadow: false }));
+      const { width, height, at } = await render(spin);
+      const pose = await page.evaluate(() => window.app.experiments.current.pose);
+      const { position, forward, right, up, tanHalf } = orbitCamera(pose, width / height);
+      const edge = shadowEdge(position, spin);
+      const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0);
+      const middle = position.map((v) => -v / Math.hypot(...position));
+      const level = Math.hypot(middle[0], middle[2]);
+      const side = [-middle[2] / level, 0, middle[0] / level];
+      const above = [-side[2] * middle[1], side[2] * middle[0] - side[0] * middle[2], side[0] * middle[1]];
+      /** Pixels from the predicted edge, negative inside. */
+      const beyond = (x, y) => {
+        const [px, py] = [((2 * (x + 0.5)) / width - 1) * tanHalf[0], (1 - (2 * (y + 0.5)) / height) * tanHalf[1]];
+        const d = forward.map((v, i) => v + px * right[i] + py * up[i]);
+        const size = Math.hypot(...d);
+        const around = ((Math.atan2(dot(d, above), dot(d, side)) / (2 * Math.PI) + 1) % 1) * edge.length;
+        const [i, share] = [Math.floor(around), around % 1];
+        const limit = edge[i] * (1 - share) + edge[(i + 1) % edge.length] * share;
+        return (Math.acos(dot(d, middle) / size) - limit) / ((2 * tanHalf[0]) / width / size);
+      };
+      const every = (image, test) => {
+        let worst = 0;
+        for (let y = 0; y < height; y++)
+          for (let x = 0; x < width; x++) if (test(image.at(x, y), beyond(x, y))) worst = Math.max(worst, Math.abs(beyond(x, y)));
+        return worst;
+      };
+      let inside = 0;
+      const worst = every({ at }, ([r, g], out) => {
+        inside += out < 0;
+        return r > 1.3 * g !== out < 0;
+      });
+      check(
+        `spin ${spin}: of ${width * height} pixels, exactly the ${inside} inside the predicted edge are in the shadow (at most ${worst.toFixed(1)} px off)`,
+        worst <= 1.5 && inside > 500,
+      );
+
+      await page.evaluate(() => (window.app.view.markShadow = true));
+      await advance(page, 1);
+      let marked = 0;
+      const off = every(await picture(page), ([r, g, b]) => {
+        const isMark = Math.hypot(r - 216, g - 68, b - 43) < 12;
+        marked += isMark;
+        return isMark;
+      });
+      check(`spin ${spin}: the dashes lie on that edge (${marked} pixels, at most ${off.toFixed(1)} px off)`, marked > 20 && off < 2);
+    }
+    await noErrors(page, 'no error with spin');
     await page.close();
   },
 

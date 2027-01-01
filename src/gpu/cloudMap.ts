@@ -1,4 +1,5 @@
 import { MOST_CLOUDS, PARCELS, STRIDE, cloudTemperature, parcelShape, type Cloud } from '../physics/cloud';
+import { iscoRadius } from '../physics/kerr';
 import commonSource from '../shaders/cloudCommon.wgsl?raw';
 import mapSource from '../shaders/cloudMap.wgsl?raw';
 import { buildPipeline, compileShader } from './shader';
@@ -74,7 +75,8 @@ export class CloudMap {
   }
 
   /** Takes over the parcels of this frame. Call before `draw`. */
-  update(clouds: readonly Cloud[]): void {
+  update(clouds: readonly Cloud[], spin: number): void {
+    const inner = iscoRadius(spin);
     let count = 0;
     let [low, high] = [Infinity, 0];
     for (const cloud of clouds)
@@ -83,14 +85,14 @@ export class CloudMap {
         if (!r) continue;
         const at = count * FLOATS;
         this.data.set(cloud.parcels.subarray(i, i + STRIDE), at);
-        this.data.set([cloudTemperature(r, cloud.age), cloud.mass, ...parcelShape(cloud, i / STRIDE)], at + STRIDE);
+        this.data.set([cloudTemperature(r, cloud.age, inner), cloud.mass, ...parcelShape(cloud, i / STRIDE)], at + STRIDE);
         low = Math.min(low, r);
         high = Math.max(high, r);
         count++;
       }
     this.count = count;
     // Spots reach further in and out, those far from each other more than others
-    this.range = count ? [Math.max(1, 0.8 * low), 1.25 * high] : [0, 0];
+    this.range = count ? [Math.max(0.5, 0.8 * low), 1.25 * high] : [0, 0];
     if (count) this.device.queue.writeBuffer(this.buffer, 0, this.data, 0, count * FLOATS);
   }
 

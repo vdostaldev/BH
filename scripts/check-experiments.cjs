@@ -1,16 +1,7 @@
 // Browser checks for the gas cloud, photon mode and free fall. Same rules as smoke.cjs:
 // software GPU, so nothing here says how it looks or how fast it is on the iPad.
 // Needs a build: npx vite build && node --disable-warning=ExperimentalWarning scripts/check-experiments.cjs
-const { registerHooks } = require('node:module');
 const { runAll, check, picture, onGpu, press, settled, running, noErrors } = require('./smoke.cjs');
-
-// The sources import each other without the file ending, which only the bundler understands
-registerHooks({
-  resolve(name, { parentURL, ...context }, next) {
-    const bare = name.startsWith('.') && !name.endsWith('.ts') && parentURL?.endsWith('.ts');
-    return next(bare ? `${name}.ts` : name, { parentURL, ...context });
-  },
-});
 
 /** Starts the app with the clock of the experiments stopped. `forward` moves it on. */
 async function openFrozen(open, size) {
@@ -107,10 +98,19 @@ const scenarios = {
     const parcels = [];
     for (const r of [1.1, 2, 3.5, 9])
       for (const radial of [-0.6, 0, 0.1])
-        for (const rayMomentum of [-3, 0, 2]) parcels.push([r, radial, 1.8, -0.5, rayMomentum, 0, 0, 0]);
-    const shifts = await onGpu(page, ['cloudCommon.wgsl'], 'result.x = parcelShift(a.x, a.y, a.z, a.w, b.x);', parcels);
-    const worst = Math.max(...parcels.map((p, i) => Math.abs(shifts[i][0] / parcelShift(...p.slice(0, 5)) - 1)));
-    check(`GPU shift of a parcel matches the tested one (at most ${worst.toExponential(1)} off)`, worst < 1e-3);
+        for (const rayMomentum of [-3, 0, 2])
+          for (const spin of [0, 0.9]) {
+            // Only rays that exist: dr/dλ of light in the plane of the equator. Followed
+            // backwards, the real photon has the opposite angular momentum
+            const [a, l] = [spin / 2, -rayMomentum];
+            const squared = 1 + (a * a - l * l) / r ** 2 + (l - a) ** 2 / r ** 3;
+            if (squared < 0) continue;
+            for (const rayRadial of [-Math.sqrt(squared), Math.sqrt(squared)])
+              parcels.push([r, radial, 1.8, rayRadial, rayMomentum, spin, 0, 0]);
+          }
+    const shifts = await onGpu(page, ['cloudCommon.wgsl'], 'result.x = parcelShift(a.x, a.y, a.z, a.w, b.x, b.y);', parcels);
+    const worst = Math.max(...parcels.map((p, i) => Math.abs(shifts[i][0] / parcelShift(...p.slice(0, 6)) - 1)));
+    check(`GPU shift of a parcel matches the tested one in ${parcels.length} cases (at most ${worst.toExponential(1)} off)`, worst < 1e-3);
   },
 
   /** In the step view, rays that come from nowhere are red. They must fill exactly the predicted circle. */

@@ -13,7 +13,7 @@ Site: https://vdostaldev.github.io/BH/
 5. Touch controls and sliders: built, waiting for a check on the iPad
 6. Benchmark: built, waiting for a check on the iPad
 7. Gas cloud, photon mode, free fall: built, waiting for a check on the iPad
-8. Spinning black hole
+8. Spinning black hole: built, waiting for a check on the iPad
 
 ## Running it
 
@@ -26,6 +26,8 @@ Site: https://vdostaldev.github.io/BH/
     ONLY=doppler npm run smoke   # a single scenario
     npm run check-ui             # touch, layout and settings in Chromium, same options
     npm run check-bench          # GPU timer, step counter and benchmark interface, needs Playwright
+    npm run check-kerr           # light around a spinning hole, GPU against the tested TypeScript
+    npm run check-experiments    # gas clouds, photon mode and free fall in the browser
 
 WebGPU only works over HTTPS or on localhost. Opening the dev server from the iPad by IP address will therefore show an error; use the deployed site.
 
@@ -34,7 +36,7 @@ The smoke test checks that shaders compile, that the integrator gives the same a
 ## Layout
 
 - `src/core` logic without GPU or page, covered by `test/`
-- `src/physics` light ray integrator in TypeScript, the tested reference for `geodesic.wgsl`
+- `src/physics` light, gas and particles around the hole in TypeScript, the tested reference for the shaders
 - `src/gpu` device, shader compilation with readable errors, GPU timing, passes
 - `src/shaders` WGSL
 - `src/bench` the benchmark without GPU or page: plans, statistics, runner, storage

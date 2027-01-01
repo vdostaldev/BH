@@ -10,7 +10,9 @@
     "test": "vitest run",
     "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.cjs",
     "check-ui": "node scripts/check-ui.cjs",
-    "check-bench": "node --disable-warning=ExperimentalWarning scripts/check-bench.cjs"
+    "check-bench": "node --disable-warning=ExperimentalWarning scripts/check-bench.cjs",
+    "check-kerr": "node --disable-warning=ExperimentalWarning scripts/check-kerr.cjs",
+    "check-experiments": "node --disable-warning=ExperimentalWarning scripts/check-experiments.cjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

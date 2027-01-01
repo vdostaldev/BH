@@ -92,6 +92,20 @@ fn grain(canvasPixel: vec2f) -> f32 {
   return 3.0 * sum;
 }
 
+/// Angle between the middle of the hole and the predicted edge of its shadow, in the
+/// direction `away` from the middle
+fn predictedEdge(middle: vec3f, away: vec3f) -> f32 {
+  if (view.spin == 0.0) {
+    return view.markedAngle;
+  }
+  let right = normalize(vec3f(-middle.z, 0.0, middle.x));
+  let around = atan2(dot(away, cross(right, middle)), dot(away, right)) / (2.0 * PI) + 1.0;
+  let place = fract(around) * 64.0;
+  let i = u32(place) % 64u;
+  let j = (i + 1u) % 64u;
+  return mix(view.shadowEdge[i / 4u][i % 4u], view.shadowEdge[j / 4u][j % 4u], fract(place));
+}
+
 @fragment
 fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let pixel = position.xy * view.canvasScale;
@@ -125,8 +139,8 @@ fn fragmentMain(@builtin(position) position: vec4f) -> @location(0) vec4f {
   let change = length(vec2f(dpdx(angle), dpdy(angle)));
   if (view.markedAngle > 0.0) {
     // In pixels. Dashed, so the traced edge stays visible in the gaps.
-    let across = abs(angle - view.markedAngle) / change;
     let away = direction - along * middle;
+    let across = abs(angle - predictedEdge(middle, away)) / change;
     let around = atan2(dot(away, view.up), dot(away, view.right));
     let dash = step(0.5, fract(around / PI * 12.0));
     colour = mix(colour, vec3f(0.847, 0.267, 0.169), dash * clamp(1.5 - across, 0.0, 1.0));

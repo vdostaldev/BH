@@ -86,7 +86,7 @@ fn originOf(p: vec2i, here: Anchor) -> Origin {
   }
   var wanted = here.point;
   if (here.kind == DISK) {
-    let turned = orbitalSpeed(length(wanted)) * view.flowStep;
+    let turned = orbitalSpeed(gasRadius(wanted, view.spin), view.spin) * view.flowStep;
     let s = sin(turned);
     let c = cos(turned);
     wanted = vec3f(wanted.x * c - wanted.z * s, 0.0, wanted.z * c + wanted.x * s);

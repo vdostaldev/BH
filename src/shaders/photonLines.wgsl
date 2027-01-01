@@ -16,7 +16,8 @@ struct Lines {
   // Since the rays were fired, in rs/c
   time: f32,
   opacity: f32,
-  pad: f32,
+  // Of the hole
+  spin: f32,
 }
 
 @group(0) @binding(0) var<uniform> lines: Lines;
@@ -51,13 +52,16 @@ fn toPixels(p: vec3f) -> vec2f {
   return (p.xy / p.z / lines.tanHalf * vec2f(0.5, -0.5) + 0.5) * lines.size;
 }
 
-/// 0 behind the horizon, which is drawn as an opaque ball of radius 1, else 1.
+/// 0 behind the horizon, which is drawn as an opaque ball, else 1.
 fn visible(p: vec3f) -> f32 {
-  let camera = vec3f(lines.right.w, lines.up.w, lines.forward.w);
-  let way = p - camera;
+  // Radius 1, or with spin smaller and a little flattened. Here it is stretched to 1
+  let polar = 0.5 + 0.5 * sqrt(1.0 - lines.spin * lines.spin);
+  let stretch = 1.0 / vec3f(sqrt(polar), polar, sqrt(polar));
+  let camera = stretch * vec3f(lines.right.w, lines.up.w, lines.forward.w);
+  let way = stretch * p - camera;
   let closest = clamp(-dot(camera, way) / dot(way, way), 0.0, 1.0);
-  // Points on the ball itself stay visible
-  return step(0.99, length(camera + closest * way));
+  // Points on the ball itself stay visible, also where its outline is a little off
+  return step(0.96, length(camera + closest * way));
 }
 
 @vertex

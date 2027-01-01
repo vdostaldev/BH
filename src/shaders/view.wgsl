@@ -33,7 +33,8 @@ struct View {
   beaming: f32,
   canvasScale: f32,
   observerInfall: f32,
-  pad: f32,
+  // 0 to 0.998. The hole turns around +y, like the gas
+  spin: f32,
   // Two turbulence patterns: seed in xyz, age in w
   flow: array<vec4f, 2>,
   flowWeight: vec4f,
@@ -56,6 +57,9 @@ struct View {
   // Radii between which there are gas clouds
   cloudInner: f32,
   cloudOuter: f32,
+  // With spin the shadow is not round: angle of its edge in 64 directions around
+  // the middle, from src/physics/shadowEdge.ts. Used when markedAngle is not 0
+  shadowEdge: array<vec4f, 16>,
 }
 
 /// One tile of one sample. Bound with a dynamic offset.

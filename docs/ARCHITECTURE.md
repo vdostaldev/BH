@@ -40,6 +40,15 @@ Both are the same formula for an observer with the conserved energy e and the in
 
 A ray may start anywhere, also inside the horizon. It is captured only when it moves inwards at r < 1.5.
 
+## Spin
+
+Spin 0 uses the equation above, and any other spin the equations of kerr.ts (kerr.wgsl). The trace shader is built in variants for this, so nothing is compiled when the slider moves. At spin 0.002 both give the same picture, which `npm run smoke` checks.
+
+- Steps around a spinning hole are long. Near the plane of the disk they are kept short, so that the gas is met at the right place.
+- disk.wgsl has one set of formulas for all spins. The disk starts at the innermost stable orbit, from r = 3 without spin to 0.62 at 0.998.
+- The supply of gas stays the same when the spin changes. The temperature slider is that of the hottest gas without spin. With spin the gas gets further in and hotter, up to 3.3 times, and the exposure makes up for part of the extra light.
+- The predicted edge of the shadow is no circle any more. shadowEdge.ts gives it in 64 directions, and display.wgsl draws it.
+
 ## Experiments
 
 `Experiments` (src/experiments.ts) decides what taps, drags and the fall do. It knows neither the page nor the GPU. `App` calls `step` once per frame and hands the result to the renderer as `frame.experiments`. `ExperimentsInput` passes gestures on to `onTap(x, y)` and `onDrag(start, end, phase)`, in CSS pixels from the corner of the canvas, and takes the drags from the camera only while an experiment needs them.
@@ -48,7 +57,7 @@ A ray may start anywhere, also inside the horizon. It is captured only when it m
 - Photon mode: a fan of rays in the plane through the hole that faces the camera, traced in TypeScript (photons.ts) in the time of a distant observer, and drawn by straight projection. It is a diagram: the lines are not lensed.
 - Free fall: `fallAt` gives radius and motion for a time on screen. Every second the same share of the remaining proper time passes, so r falls by a factor e in 3.4 s. The gas runs on the clock of the camera meanwhile. fallCamera.ts turns the view so that the edge of the shadow stays in the picture, and stops the exposure down.
 
-All three are for a hole without spin. `npx vite build && node scripts/check-experiments.cjs` checks them in the browser.
+Clouds and photon mode also work with spin. Free fall does not: coordinates in which light can be followed backwards out of a spinning hole are not built. `npm run check-experiments` checks them in the browser.
 
 ## Controls
 

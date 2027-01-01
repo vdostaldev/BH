@@ -12,8 +12,8 @@ const CLOUD_SAMPLES = 5.0;
 /// is much thinner, so the clouds are taken in two parts, with the disk in between:
 /// `beyond` is false for the way up to the plane of the disk, and true for the rest.
 fn crossCloud(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, beyond: bool, light: ptr<function, vec4f>) {
-  let ra = length(a.x.xz);
-  let rb = length(b.x.xz);
+  let ra = gasRadius(a.x, view.spin);
+  let rb = gasRadius(b.x, view.spin);
   let edge = LAYER * CLOUD_HEIGHT * min(max(ra, rb), view.cloudOuter);
   let crosses = a.x.y * b.x.y < 0.0;
   let lowest = select(min(abs(a.x.y), abs(b.x.y)), 0.0, crosses);
@@ -43,13 +43,14 @@ fn crossCloud(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, beyond
   }
   let count = clamp(ceil(CLOUD_SAMPLES * span * length(b.x - a.x) / edge), 1.0, CLOUD_SAMPLES);
   let ds = span / count;
+  let closest = kerrHorizonRadius(view.spin) + 0.01;
   let halfRow = 0.5 / f32(textureDimensions(cloudMap).y);
 
   for (var i = 0.0; i < count; i += 1.0) {
     let s = from_ + (i + jitter) * ds;
     let p = between(a, b, dt, s);
-    let r = length(p.xz);
-    if (r < 1.01 || r > view.cloudOuter) {
+    let r = gasRadius(p, view.spin);
+    if (r < closest || r > view.cloudOuter) {
       continue;
     }
     let place = cloudPlace(r, atan2(p.x, p.z));
@@ -63,8 +64,8 @@ fn crossCloud(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, beyond
     let density = exp(0.8 * n.x - 0.32 - 0.5 * height * height);
     let temperature = view.diskTemperature * sums.y / sums.x * (1.0 + 0.12 * n.x);
 
-    let rayRadial = dot(mix(a.v, b.v, s), p) / length(p);
-    let far = mix(1.0, parcelShift(r, sums.z / sums.x, sums.w / sums.x, rayRadial, angularMomentum), view.beaming);
+    let rayRadial = dot(mix(a.v, b.v, s), p) / sqrt(dot(p, p) - 0.25 * view.spin * view.spin);
+    let far = mix(1.0, parcelShift(r, sums.z / sums.x, sums.w / sums.x, rayRadial, angularMomentum, view.spin), view.beaming);
     let g = mix(1.0, far * observerShift, view.beaming);
     let absorbed = 1.0 - exp(-sums.x / (2.5066 * scaleHeight) * density * dt * ds / far);
     let observed = g * temperature;
