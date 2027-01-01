@@ -67,11 +67,21 @@ describe('judge', () => {
   test('converts ticks when both loads give the ratio of a 24 MHz counter', () => {
     const verdict = judge(load(16, 0.384), load(48, 1.152), 1);
     expect(verdict).toMatchObject({ source: 'span', scale: 125 / 3 });
-    expect(verdict.ratios.span![0]).toBeCloseTo(TICK_SCALE, 0);
+    expect(verdict.ratios.span!.slope).toBeCloseTo(TICK_SCALE, 0);
   });
 
   test('does not convert when only one load happens to give that ratio', () => {
     expect(judge(load(16, 0.384), load(48, 0.384), 1).source).toBeNull();
+  });
+
+  test('is not misled when the callback takes longer for an empty load', () => {
+    // Measured in Chromium with timestamps turned into ticks
+    const verdict = judge(load(11.8, 0.284), load(34.3, 0.82), 2.6);
+    expect(verdict.scale).toBe(TICK_SCALE);
+  });
+
+  test('rejects times that grow right but start from a wrong offset', () => {
+    expect(judge(load(16, 46), load(64, 94), 1).source).toBeNull();
   });
 
   test('does not guess any other factor', () => {
@@ -91,19 +101,19 @@ describe('judge', () => {
 
 describe('contradiction', () => {
   test('accepts timestamps a little below the clock', () => {
-    expect(contradiction(5, 6.5)).toBe(false);
+    expect(contradiction(5, 6.5, 1)).toBe(false);
   });
 
   test('a frame cannot take almost no time if the clock says 5 ms', () => {
-    expect(contradiction(0.03, 5)).toBe(true);
+    expect(contradiction(0.03, 6, 1)).toBe(true);
   });
 
   test('the GPU cannot be busy for longer than the clock says', () => {
-    expect(contradiction(30, 10)).toBe(true);
+    expect(contradiction(30, 10, 1)).toBe(true);
   });
 
   test('says nothing about very short frames, where the callback delay dominates', () => {
-    expect(contradiction(0.1, 2)).toBe(false);
+    expect(contradiction(0.1, 4, 2)).toBe(false);
   });
 });
 
@@ -151,6 +161,27 @@ describe('GpuTimer', () => {
     expect(timer.label).toBe('timestamp-query, ticks converted');
     expect((await frame(4))!.ms).toBeCloseTo(4.1, 2);
     expect(timer.diagnostics).toMatch(/41\.\d/);
+  });
+
+  test.each([1, TICK_SCALE])('finds the unit with a clock of 1 ms and uneven callbacks (1 tick = %d ns)', async (unit) => {
+    for (let i = 0; i < 40; i++) {
+      // Different phases of the clock, and GPUs of different speed
+      let seed = i * 7919 + 1;
+      const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+      const gpu = new FakeGpu({
+        stamp: (_, begin, end) => ({ begin: BigInt(Math.round(begin / unit)), end: BigInt(Math.round(end / unit)) }),
+        callbackMs: (work) => (work < 1 ? 2.5 : 1) + random() * 1.5,
+        msPerIteration: 0.0005 * 1.2 ** i,
+      });
+      gpu.now += random();
+      vi.spyOn(performance, 'now').mockImplementation(() => Math.floor(gpu.now));
+      const timer = new GpuTimer(gpu.device, true);
+      await timer.calibrate();
+      const label = unit === 1 ? 'timestamp-query' : 'timestamp-query, ticks converted';
+      expect(timer.label, timer.diagnostics).toBe(label);
+      expect(Math.max(...gpu.submits)).toBeLessThan(100);
+      vi.restoreAllMocks();
+    }
   });
 
   test('measures the compute passes when the end of the render pass is wrong', async () => {
@@ -249,6 +280,19 @@ describe('GpuTimer', () => {
     timer.beginFrame();
     gpu.now += 30;
     expect((await timer.afterSubmit(started))!.ms).toBeCloseTo(30, 0);
+  });
+
+  test('keeps trusting timestamps when frames are queued back to back', async () => {
+    // The clock then contains no callback delay, which must not look like a contradiction
+    const { timer, frame } = await calibrated({ callbackMs: 2.6 });
+    let previous = frame(4);
+    for (let i = 0; i < 80; i++) {
+      const next = frame(4);
+      await previous;
+      previous = next;
+    }
+    await previous;
+    expect(timer.label, timer.diagnostics).toBe('timestamp-query');
   });
 
   test('submits in flight at the same time do not share queries', async () => {

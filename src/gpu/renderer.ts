@@ -19,6 +19,7 @@ import { flowLayers } from '../physics/flow';
 import { shadowAngle } from '../physics/schwarzschild';
 import blackbodySource from '../shaders/blackbody.wgsl?raw';
 import diskSource from '../shaders/disk.wgsl?raw';
+import countSource from '../shaders/count.wgsl?raw';
 import gasSource from '../shaders/gas.wgsl?raw';
 import geodesicSource from '../shaders/geodesic.wgsl?raw';
 import noiseSource from '../shaders/noise.wgsl?raw';
@@ -29,7 +30,8 @@ import viewSource from '../shaders/view.wgsl?raw';
 import { bind, pipelineLayout, read, sampler, table, target, uniform, write } from './layouts';
 import { PostProcess, type Pair } from './post';
 import { buildPipeline, compileShader } from './shader';
-import type { GpuTimer } from './timer';
+import { StepCounter } from './stepCounter';
+import type { GpuTimer, Reading } from './timer';
 
 const VIEW_FLOATS = 60;
 const NOISE_SIZE = 128;
@@ -53,6 +55,20 @@ export interface Frame {
   showSteps: boolean;
   /** Draw the outline that theory predicts for the shadow. */
   markShadow: boolean;
+}
+
+export interface Drawn {
+  /** GPU time of this frame, or null if the device was lost. */
+  timing: Promise<Reading | null>;
+  /** Ray steps that were executed, or null if they were not counted or the device was lost. */
+  steps: Promise<number | null>;
+  submits: number;
+}
+
+/** Variants of the same shader, all made at the start so that nothing is compiled while running. */
+interface TracePipelines {
+  plain: GPUComputePipeline;
+  counting: GPUComputePipeline;
 }
 
 /** Made once per device and shared by all frames. */
@@ -100,7 +116,8 @@ export class Renderer {
   private constructor(
     private readonly device: GPUDevice,
     private readonly assets: Assets,
-    private readonly tracePipeline: GPUComputePipeline,
+    private readonly tracePipelines: TracePipelines,
+    private readonly counter: StepCounter,
     private readonly skyPipeline: GPUComputePipeline,
     private readonly post: PostProcess,
   ) {}
@@ -111,7 +128,7 @@ export class Renderer {
       compileShader(
         device,
         'trace.wgsl',
-        [viewSource, octahedralSource, geodesicSource, diskSource, blackbodySource, gasSource, traceSource].join('\n'),
+        [viewSource, octahedralSource, geodesicSource, diskSource, blackbodySource, gasSource, countSource, traceSource].join('\n'),
       ),
       compileShader(device, 'sky.wgsl', [viewSource, octahedralSource, blackbodySource, skySource].join('\n')),
       PostProcess.create(device, canvasFormat),
@@ -125,21 +142,36 @@ export class Renderer {
           compute: { module, entryPoint: 'main' },
         }),
       );
-    const [noisePipeline, tracePipeline, skyPipeline] = await Promise.all([
-      build('noise.wgsl', noise, [write(0, 'rgba16float', '3d')]),
-      build(
+    const counter = new StepCounter(device);
+    // Shared by all variants, so they can share bind groups too
+    const traceLayout = device.createPipelineLayout({
+      bindGroupLayouts: [
+        device.createBindGroupLayout({
+          entries: [
+            uniform(0, compute),
+            write(1, 'rg32float'),
+            write(2, 'rgba16float'),
+            read(3, compute, 'float', '3d'),
+            sampler(4, compute),
+            table(5, compute),
+          ],
+        }),
+        device.createBindGroupLayout({ entries: [uniform(0, compute, true), write(1, 'rg32float')] }),
+        counter.layout,
+      ],
+    });
+    const buildTrace = (constants: Record<string, number>) =>
+      buildPipeline(
         'trace.wgsl',
-        trace,
-        [
-          uniform(0, compute),
-          write(1, 'rg32float'),
-          write(2, 'rgba16float'),
-          read(3, compute, 'float', '3d'),
-          sampler(4, compute),
-          table(5, compute),
-        ],
-        [uniform(0, compute, true), write(1, 'rg32float')],
-      ),
+        device.createComputePipelineAsync({
+          layout: traceLayout,
+          compute: { module: trace, entryPoint: 'main', constants },
+        }),
+      );
+    const [noisePipeline, plain, counting, skyPipeline] = await Promise.all([
+      build('noise.wgsl', noise, [write(0, 'rgba16float', '3d')]),
+      buildTrace({}),
+      buildTrace({ COUNTING: 1 }),
       build(
         'sky.wgsl',
         sky,
@@ -154,7 +186,7 @@ export class Renderer {
         [uniform(0, compute, true)],
       ),
     ]);
-    return new Renderer(device, createAssets(device, noisePipeline), tracePipeline, skyPipeline, post);
+    return new Renderer(device, createAssets(device, noisePipeline), { plain, counting }, counter, skyPipeline, post);
   }
 
   /** The grid of the last frame, per sample. */
@@ -182,14 +214,21 @@ export class Renderer {
     this.allocate();
   }
 
-  draw(canvasView: GPUTextureView, canvasWidth: number, frame: Frame, timer: GpuTimer): void {
+  /** `counting` also counts the steps of all rays, which takes a little longer. */
+  draw(
+    canvasView: GPUTextureView,
+    canvasWidth: number,
+    frame: Frame,
+    timer: GpuTimer,
+    counting = false,
+  ): Drawn | null {
     const samples = frame.showSteps ? 1 : Math.max(1, Math.round(frame.settings.samplesPerPixel));
     if (samples > 1 && !this.hasSecondSum) {
       this.hasSecondSum = true;
       this.allocate();
     }
     const { device, targets } = this;
-    if (!targets) return;
+    if (!targets) return null;
     const { settings, flowTime } = frame;
     const load: Workload = { ...this.size, samples, steps: stepsPerRay(settings) };
     this.grid = this.fixedGrid ?? planTiles(load, this.msPerUnit, this.grid);
@@ -210,18 +249,22 @@ export class Renderer {
     const span = timer.computeSpan();
     let encoder = device.createCommandEncoder();
     let started: number | undefined;
+    let submits = 1;
     const submit = () => {
       device.queue.submit([encoder.finish()]);
+      submits++;
       started ??= performance.now();
       encoder = device.createCommandEncoder();
     };
+    if (counting) this.counter.clear(encoder);
     for (let sample = 0; sample < samples; sample++) {
       if (sample > 0) submit();
       tiles.forEach((tile, i) => {
         const pass = encoder.beginComputePass(sample + i === 0 ? span.first : {});
-        pass.setPipeline(this.tracePipeline);
+        pass.setPipeline(counting ? this.tracePipelines.counting : this.tracePipelines.plain);
         pass.setBindGroup(0, targets.trace);
         pass.setBindGroup(1, parts.trace![now], [(sample * tiles.length + i) * PART_STRIDE]);
+        pass.setBindGroup(2, this.counter.bindGroup);
         pass.dispatchWorkgroups(tile.across, tile.down);
         pass.end();
         if (tiles.length > 1) submit();
@@ -243,15 +286,20 @@ export class Renderer {
     this.post.encodeDisplay(render, frame.showSteps ? null : now);
     render.end();
     timer.resolve(encoder);
+    const ticket = counting ? this.counter.copy(encoder) : null;
     device.queue.submit([encoder.finish()]);
 
-    void timer.afterSubmit(started).then((reading) => {
+    const timing = timer.afterSubmit(started);
+    void timing.then((reading) => {
       if (!reading) return;
       const speed = reading.ms / workUnits(load);
       this.msPerUnit = this.msPerUnit === null ? speed : this.msPerUnit + SPEED_UPDATE * (speed - this.msPerUnit);
     });
     this.frames++;
     this.samples += samples;
+    // Reading fails only when the device is lost, which is reported elsewhere
+    const steps = ticket ? this.counter.read(ticket).catch(() => null) : Promise.resolve(null);
+    return { timing, steps, submits };
   }
 
   private allocate(): void {
@@ -275,7 +323,7 @@ export class Renderer {
     this.targets = {
       textures,
       anchors,
-      trace: bind(device, this.tracePipeline, [
+      trace: bind(device, this.tracePipelines.plain, [
         view,
         direction!,
         light!,
@@ -306,7 +354,7 @@ export class Renderer {
     const { parts } = this;
     const resource = { buffer: parts.buffer, size: PART_BYTES };
     parts.trace ??= this.targets!.anchors.map((anchor) =>
-      bind(device, this.tracePipeline, [resource, anchor], 1),
+      bind(device, this.tracePipelines.plain, [resource, anchor], 1),
     ) as Pair<GPUBindGroup>;
 
     const data = new ArrayBuffer(count * PART_STRIDE);

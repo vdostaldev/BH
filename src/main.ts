@@ -3,11 +3,13 @@ import '@fontsource/b612/400.css';
 import '@fontsource/b612/latin-700.css';
 import '@fontsource/b612-mono/400.css';
 import './ui/style.css';
-import { App } from './app';
+import { App, logException } from './app';
+import { AppBenchHost } from './benchHost';
 import { ErrorLog } from './core/errorLog';
 import { OrbitControl } from './core/orbit';
 import { poseAt } from './core/scene';
 import { SettingsStore, browserStorage } from './core/settingsStore';
+import { BenchView } from './ui/benchView';
 import { ErrorSheet } from './ui/errorSheet';
 import { Gestures } from './ui/gestures';
 import { Panel } from './ui/panel';
@@ -41,7 +43,9 @@ const sheet = new ErrorSheet(
 );
 const panel = new Panel(app, store, () => orbit.reset());
 const readout = new Readout(app);
-document.querySelector('#interface')!.append(readout.element, ...panel.elements, sheet.element);
+const bench = new BenchView(new AppBenchHost(app), { onError: (error) => logException(log, error) });
+panel.mount('benchmark', bench.element);
+document.querySelector('#interface')!.append(readout.element, ...panel.elements, bench.bar, sheet.element);
 
 const gestures = new Gestures(canvas, orbit);
 gestures.onTwoFingerTap = () => panel.toggleHidden();

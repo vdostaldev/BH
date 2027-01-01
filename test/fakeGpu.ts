@@ -23,7 +23,7 @@ export interface FakeBehaviour {
   /** Turns true pass times in ns into what the browser writes. */
   stamp: (kind: 'compute' | 'render', begin: number, end: number) => Stamp;
   /** Delay between the end of the work and the page hearing about it. */
-  callbackMs: number;
+  callbackMs: number | ((workMs: number) => number);
   msPerIteration: number;
 }
 
@@ -40,6 +40,7 @@ export class FakeGpu {
   submits: number[] = [];
   private gpuFree = 0;
   private load = 1;
+  private done: Promise<void> = Promise.resolve();
   private readonly behaviour: FakeBehaviour;
   private readonly queries = new BigUint64Array(4096);
 
@@ -127,9 +128,15 @@ export class FakeGpu {
     this.gpuFree = time;
   }
 
-  private async whenDone(): Promise<void> {
-    const at = this.gpuFree + this.behaviour.callbackMs;
-    await Promise.resolve();
-    this.now = Math.max(this.now, at);
+  /** One after the other, with time for the page to react in between. */
+  private whenDone(): Promise<void> {
+    const { callbackMs } = this.behaviour;
+    const delay = typeof callbackMs === 'number' ? callbackMs : callbackMs(this.submits.at(-1) ?? 0);
+    const at = this.gpuFree + delay;
+    this.done = this.done.then(async () => {
+      for (let i = 0; i < 40; i++) await null;
+      this.now = Math.max(this.now, at);
+    });
+    return this.done;
   }
 }

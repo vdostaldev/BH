@@ -421,6 +421,80 @@ function localContrast(image) {
 
 /** Independent of each other, so they run at the same time. */
 const scenarios = {
+  async benchmark(open) {
+    // With a manual clock the normal loop draws only when asked
+    const page = await openSteady(open);
+    const [width, height] = [160, 96];
+    const stepSize = 0.1;
+    const settings = { diskDensity: 0, stepSize, maxSteps: 450, samplesPerPixel: 1 };
+    const pose = { azimuth: 0.35, elevation: 0.2, distance: 14, fieldOfView: 0.84, lookRight: 0, lookUp: 0, roll: 0.1 };
+    const counts = await page.evaluate(
+      async ({ width, height, settings, pose }) => {
+        const { app } = window;
+        await app.lend({ width, height });
+        const frame = { pose, settings: { ...app.settings, ...settings }, flowTime: 1, showSteps: false, markShadow: false };
+        const results = [];
+        for (const rows of [1, 5]) {
+          app.renderer.resetHistory();
+          const drawn = app.drawLent(frame, { columns: 1, rows });
+          results.push({ steps: await drawn.steps, reading: await drawn.timing, submits: drawn.submits });
+        }
+        const size = [app.canvas.width, app.canvas.height].join();
+        app.takeBack();
+        return { results, size };
+      },
+      { width, height, settings, pose },
+    );
+    const { launch, traceRay } = await import('../src/physics/schwarzschild.ts');
+    const { orbitCamera } = await import('../src/core/camera.ts');
+    const { subpixel } = await import('../src/core/jitter.ts');
+    const camera = orbitCamera(pose, width / height);
+    const [dx, dy] = subpixel(0);
+    let expected = 0;
+    for (let y = 0; y < height; y++)
+      for (let x = 0; x < width; x++) {
+        const a = (((x + dx) / width) * 2 - 1) * camera.tanHalf[0];
+        const b = (1 - ((y + dy) / height) * 2) * camera.tanHalf[1];
+        const d = [0, 1, 2].map((i) => camera.forward[i] + a * camera.right[i] + b * camera.up[i]);
+        const length = Math.hypot(...d);
+        const velocity = launch(camera.position, d.map((v) => v / length));
+        expected += traceRay(camera.position, velocity, { stepSize, maxSteps: 450, escapeRadius: 100 }).steps;
+      }
+    const [whole, tiled] = counts.results;
+    check(
+      `the renderer counts the steps it takes (${whole.steps}, by the tested integrator ${expected})`,
+      Math.abs(whole.steps / expected - 1) < 1e-3 && whole.steps === tiled.steps,
+      JSON.stringify(counts),
+    );
+    check('the picture is cut into the tiles the benchmark asks for', whole.submits === 1 && tiled.submits === 6, JSON.stringify(counts));
+    check('a test has its own picture size, whatever the window', counts.size === `${width},${height}`, counts.size);
+    await advance(page, 1);
+    const after = await page.evaluate(() => [window.app.canvas.width, window.app.canvas.height].join());
+    check('the normal picture is back after a test', after === '240,160', after);
+    await noErrors(page, 'no error from the benchmark renderer');
+    await page.close();
+  },
+
+  async benchmarkButtons(open) {
+    const page = await open({ width: 834, height: 700 });
+    // Frames in 1080p take seconds here, and a stop waits for those on their way
+    page.setDefaultTimeout(80_000);
+    await settled(page);
+    await press(page, 'Open panel');
+    await press(page, 'Start quick run');
+    await press(page, 'Close panel');
+    await page.waitForFunction(() => window.app.canvas.width === 1920);
+    const stop = page.getByRole('button', { name: 'Stop', exact: true });
+    check('stop button is on screen while the panel is closed', await stop.isVisible());
+    await page.waitForFunction(() => /warming up|measuring/i.test(document.querySelector('.bench-bar').textContent));
+    await stop.tap();
+    await page.waitForFunction(() => window.app.canvas.width !== 1920);
+    await settled(page);
+    check('the picture goes on after stopping a test', true);
+    await noErrors(page, 'no error from a stopped test');
+    await page.close();
+  },
+
   async doppler(open) {
     const page = await open({ width: 420, height: 290 });
     // The hole is right of the middle, so both strips lie on the disk beside it

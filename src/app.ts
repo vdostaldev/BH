@@ -4,9 +4,11 @@ import { FrameGate } from './core/frameGate';
 import { FrameStats, detectDisplayRate } from './core/frameStats';
 import type { PoseSource } from './core/orbit';
 import type { Settings } from './core/settings';
+import type { TileGrid } from './core/tiles';
+import type { HostInfo } from './bench/host';
 import { StartupError, createGpuContext, type GpuContext } from './gpu/context';
 import { ShaderError, compileShader } from './gpu/shader';
-import { Renderer } from './gpu/renderer';
+import { Renderer, type Drawn, type Frame } from './gpu/renderer';
 import { GpuTimer } from './gpu/timer';
 
 const LONGEST_STEP_MS = 100;
@@ -32,6 +34,8 @@ export class App {
   private lastTime: number | null = null;
   private flowTime = 0;
   private starting = false;
+  /** Size of the picture while the benchmark has the renderer. */
+  private lentSize: PixelSize | null = null;
   private gate = new FrameGate(FRAMES_IN_FLIGHT);
   private readonly displayStats = new FrameStats(1000);
   private readonly drawnStats = new FrameStats(1000);
@@ -105,6 +109,54 @@ export class App {
     this.onStateChange();
   }
 
+  /** Stops the normal loop and gives the renderer to the benchmark, with a picture of this size. */
+  async lend(size: Readonly<PixelSize>): Promise<void> {
+    const { renderer, gpu, canvas } = this;
+    if (!renderer || !gpu) throw new Error('The GPU is not running.');
+    this.lentSize = { ...size };
+    this.pause();
+    await gpu.device.queue.onSubmittedWorkDone();
+    // The canvas gets this size too, so that showing the picture is the same work on every device
+    canvas.width = size.width;
+    canvas.height = size.height;
+    canvas.classList.add('lent');
+    renderer.resize({ ...size });
+    renderer.resetHistory();
+    this.size = { ...size };
+    this.resetStats();
+  }
+
+  /** One frame for the benchmark, counting its steps. Only after `lend`. */
+  drawLent(frame: Frame, tiles: TileGrid): Drawn {
+    const { renderer, timer, canvasContext, lentSize } = this;
+    if (!renderer || !timer || !canvasContext || !lentSize) throw new Error('The GPU device was lost.');
+    renderer.fixTileGrid(tiles);
+    this.drawnStats.push(performance.now());
+    const drawn = renderer.draw(canvasContext.getCurrentTexture().createView(), lentSize.width, frame, timer, true);
+    if (!drawn) throw new Error('The renderer has no targets.');
+    return drawn;
+  }
+
+  takeBack(): void {
+    this.lentSize = null;
+    this.canvas.classList.remove('lent');
+    this.renderer?.fixTileGrid(null);
+    this.renderer?.resetHistory();
+    // The next frame sets the size again
+    this.size = { width: 0, height: 0 };
+    if (!document.hidden) this.resume();
+  }
+
+  describe(): HostInfo {
+    const info = this.gpu?.adapter.info;
+    const names = [info?.vendor, info?.architecture, info?.device, info?.description];
+    return {
+      device: [...new Set(names)].filter(Boolean).join(', ') || 'not named',
+      build: __BUILD_COMMIT__,
+      timing: { label: this.timer?.label ?? 'estimated', diagnostics: this.timer?.diagnostics ?? '' },
+    };
+  }
+
   /** Compiles a broken shader through the normal path, to show what an error looks like. */
   async raiseShaderError(): Promise<void> {
     if (!this.gpu) return;
@@ -127,7 +179,7 @@ export class App {
   }
 
   private resume(): void {
-    if (this.frameRequest || !this.renderer) return;
+    if (this.frameRequest || !this.renderer || this.lentSize) return;
     this.resetStats();
     this.lastTime = null;
     this.frameRequest = requestAnimationFrame(this.frame);

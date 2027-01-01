@@ -23,13 +23,8 @@ fn middleOfDisk(a: Ray, b: Ray, dt: f32) -> vec2f {
   return between(a, b, dt, s).xz;
 }
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) inTile: vec3u) {
-  let id = inTile.xy + part.corner;
-  let size = vec2u(view.resolution);
-  if (id.x >= size.x || id.y >= size.y) {
-    return;
-  }
+/// Returns the number of steps.
+fn tracePixel(id: vec2u) -> u32 {
   let velocity = launch(view.position, pixelDirection(vec2f(id) + part.subpixel));
   let h = cross(view.position, velocity);
   let h2 = dot(h, h);
@@ -91,4 +86,20 @@ fn main(@builtin(global_invocation_id) inTile: vec3u) {
     met = vec4f(tint * level, 0.0);
   }
   textureStore(light, id, met);
+  return steps;
+}
+
+/// Set when the pipeline is made. Counting costs time, so only the benchmark does it.
+override COUNTING: bool = false;
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) inTile: vec3u, @builtin(local_invocation_index) index: u32) {
+  let id = inTile.xy + part.corner;
+  var steps = 0u;
+  if (all(id < vec2u(view.resolution))) {
+    steps = tracePixel(id);
+  }
+  if (COUNTING) {
+    countSteps(steps, index);
+  }
 }

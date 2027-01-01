@@ -7,6 +7,7 @@ import {
   passDurations,
   type Durations,
   type PassStamps,
+  type Ratios,
   type Sample,
   type Source,
   type Verdict,
@@ -24,7 +25,7 @@ const QUERIES = PASSES * 2;
 const SLOT_BYTES = QUERIES * 8;
 
 const SHORT_LOAD_MS = 16;
-const LONG_LOAD_FACTOR = 3;
+const LONG_LOAD_FACTOR = 4;
 const REPEATS = 4;
 const LONGEST_CALIBRATION_MS = 3000;
 
@@ -111,7 +112,7 @@ export class GpuTimer {
   }
 
   /**
-   * Measures loads of about 16 and 48 ms both ways. Needs an otherwise idle
+   * Measures loads of about 16 and 64 ms both ways. Needs an otherwise idle
    * queue, takes about half a second and never throws.
    */
   async calibrate(): Promise<void> {
@@ -278,7 +279,8 @@ export class GpuTimer {
 
   private describe(short: readonly Sample[], long: readonly Sample[]): string {
     const { span, compute } = this.verdict.ratios;
-    const pair = (r: [number, number] | null) => (r ? `${show(r[0])} and ${show(r[1])}` : 'missing');
+    const list = (r: Ratios | null) =>
+      r ? `${show(r.short)} short, ${show(r.long)} long, ${show(r.slope)} between them` : 'missing';
     const raw = (samples: readonly Sample[], key: keyof Durations) => {
       const values = samples.map((s) => s[key]).filter((v) => v !== null);
       return show(values.length ? median(values) : null);
@@ -289,7 +291,7 @@ export class GpuTimer {
         `compute ${raw(s, 'compute')}, render ${raw(s, 'render')}`,
     );
     return (
-      `clock / timestamps ${pair(span)} for all passes, ${pair(compute)} for compute; ` +
+      `clock / timestamps of all passes ${list(span)}; of compute ${list(compute)}; ` +
       `short load: ${loads[0]}; long load: ${loads[1]}; callback delay ${show(this.callbackMs)} ms`
     );
   }
@@ -304,8 +306,8 @@ export class GpuTimer {
       if (usable.length < SAMPLES / 2) return [0, 0];
       const mean = (pick: (s: Sample) => number) => usable.reduce((a, s) => a + pick(s), 0) / usable.length;
       const stamps = mean((s) => s[key]!) * this.verdict.scale;
-      const wall = mean((s) => s.wall) - this.callbackMs;
-      return contradiction(stamps, wall) ? [stamps, wall] : null;
+      const wall = mean((s) => s.wall);
+      return contradiction(stamps, wall, this.callbackMs) ? [stamps, wall] : null;
     };
     const failed = fails(source);
     if (!failed) return;
@@ -313,7 +315,7 @@ export class GpuTimer {
       `real frames contradicted the calibration: ${show(failed[0])} ms by timestamps of ${source}, ` +
       `${show(failed[1])} ms by the clock`;
     const { ratios, scale } = this.verdict;
-    const computeAgreed = ratios.compute?.every((r) => Math.abs(r / scale - 1) < 0.25);
+    const computeAgreed = ratios.compute !== null && Math.abs(ratios.compute.slope / scale - 1) < 0.15;
     const next = source === 'span' && computeAgreed && !fails('compute') ? 'compute' : null;
     this.verdict = { ...this.verdict, source: next };
     this.samples = [];

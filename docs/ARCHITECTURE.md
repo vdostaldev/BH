@@ -43,6 +43,23 @@ A ray is a position x and a velocity v in flat-looking coordinates, scaled so th
 - The attribute `data-panel` on the page (`open`, `closed`, `hidden`) decides in style.css what is visible. While the panel is open, the canvas is moved aside by half the panel, so the hole stays in the middle of what can be seen. This changes neither its size nor the work.
 - On a scale, the solid wedge is the value and the outlined one the value of the chosen preset, or the default for physics.
 
+## GPU time
+
+`GpuTimer` gives every pass a begin and an end timestamp, and every submit in flight its own queries. At start it measures loads of about 16 and 64 ms both with timestamps and by the clock. Timestamps are used only if the difference between the two loads is the same both ways. The one correction allowed is 125 / 3, for a browser that hands out ticks of Apple's 24 MHz counter instead of nanoseconds, and the label then says "ticks converted". If only the compute passes agree with the clock, only they are measured. Otherwise GPU time is the time until the queue reports completion, labelled "estimated". Real frames are checked as well, more coarsely, and can withdraw the trust. `timer.diagnostics` has the raw values and ratios for the device report.
+
+Timestamps rounded to 1 ms are fine, so a reading of 0 ms is kept. Dropping it would make the mean too long.
+
+## Benchmark
+
+`BenchRunner` (src/bench) drives the renderer through `BenchHost` and knows nothing about WebGPU. test/pages/traceHost.ts is the smallest real host.
+
+- Frames are rendered back to back with two in flight, not in step with `requestAnimationFrame`. The display rate is measured before the test and only reported.
+- Fixed: 1920 × 1080, settings, and a camera path that repeats after 240 frames with a time step of 1/60 s. Raise `BENCH_VERSION` whenever the work of a frame changes.
+- Only the step size changes between the stages of the quick run, by a factor of 1.45. The run ends after the first stage with a mean GPU time above 16.7 ms, and its numbers are those of that stage.
+- Score: steps that were executed (count.wgsl) over GPU time. 1 % low: frame rate over the slowest 1 % of the frames, at least one. Throttling: score of the last minute over the first.
+- Tracing is split into tiles with a submit each. A test starts with 32 and settles during the warm-up, so that no submit takes longer than 100 ms.
+- Hiding the page discards the frames in flight. A stage of the quick run then starts again. A heat run goes on, but is marked as interrupted because the device could cool down.
+
 ## Rules
 
 - No 3D engine, no new runtime dependencies.

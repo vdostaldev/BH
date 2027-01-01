@@ -147,6 +147,11 @@ button:focus-visible {
   transition: translate 0.25s ease-out;
 }
 
+/* During a test the picture has a size of its own. */
+#view.lent {
+  object-fit: contain;
+}
+
 [data-panel='open'] #view {
   translate: calc(var(--column) / -2) 0;
 }

@@ -64,7 +64,8 @@ export class Panel {
     this.controls = [presets, ...quality, ...physics, beaming];
     this.resetButton = button('', () => this.reset());
 
-    this.slots = { experiments: section('Experiments'), benchmark: section('Benchmark') };
+    // The benchmark brings its own title
+    this.slots = { experiments: section('Experiments'), benchmark: el('div') };
     for (const slot of Object.values(this.slots)) slot.hidden = true;
 
     const scroll = el(

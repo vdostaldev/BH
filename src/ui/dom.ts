@@ -29,16 +29,19 @@ function copyBySelection(text: string): boolean {
   return copied;
 }
 
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return copyBySelection(text);
+  }
+}
+
 export function copyButton(label: string, getText: () => string): HTMLButtonElement {
   let timeout = 0;
   const node = button(label, async () => {
-    const text = getText();
-    let copied = true;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      copied = copyBySelection(text);
-    }
+    const copied = await copyText(getText());
     node.textContent = copied ? 'Copied' : 'Copying was refused';
     clearTimeout(timeout);
     timeout = window.setTimeout(() => (node.textContent = label), 1800);

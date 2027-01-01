@@ -9,7 +9,8 @@
     "preview": "vite preview --host",
     "test": "vitest run",
     "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.cjs",
-    "check-ui": "node scripts/check-ui.cjs"
+    "check-ui": "node scripts/check-ui.cjs",
+    "check-bench": "node --disable-warning=ExperimentalWarning scripts/check-bench.cjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
