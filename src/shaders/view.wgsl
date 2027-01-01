@@ -35,6 +35,38 @@ struct View {
   // Two turbulence patterns: seed in xyz, age in w
   flow: array<vec4f, 2>,
   flowWeight: vec4f,
+  // Where the last sample went through its pixels, now and in the previous frame
+  subpixel: vec2f,
+  previousSubpixel: vec2f,
+  // Simulation time since the previous frame
+  flowStep: f32,
+  // Frames in a row in which nothing moved
+  stillFrames: f32,
+  cameraStill: f32,
+  // 0 if the previous frame does not fit this one
+  history: f32,
+  // Share of the light that is scattered in the lens
+  bloom: f32,
+  // Deviation of the film grain in the middle greys, in display values
+  grain: f32,
+  // Pixels by which the middle of the hole moved across the picture
+  holeShift: f32,
+}
+
+/// One tile of one sample. Bound with a dynamic offset.
+struct Part {
+  // First pixel of the tile
+  corner: vec2u,
+  // Where the rays of this sample go through their pixels, 0..1
+  subpixel: vec2f,
+  // Moves the samples inside the disk, 0..1
+  diskShift: f32,
+  // Share of this sample in the pixel
+  share: f32,
+  // Number of the sample in this frame
+  sample: u32,
+  // 1 in every second sample
+  odd: u32,
 }
 
 @group(0) @binding(0) var<uniform> view: View;

@@ -4,11 +4,18 @@
 // difference between neighbouring rays says how much sky one pixel covers, and
 // each star is spread over exactly that shape. Magnified stars therefore get
 // brighter and stretch into arcs without any special case.
+//
+// With several samples per pixel, pass 1 and 2 run once per sample and add up.
+// All pixels of a sample share one offset, so neighbours are always exactly one
+// pixel apart and the differences stay right. It also needs no extra memory per sample.
 
 @group(0) @binding(1) var skyDirection: texture_2d<f32>;
 @group(0) @binding(2) var light: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> blackbody: array<vec4f>;
 @group(0) @binding(3) var radiance: texture_storage_2d<rgba16float, write>;
+// Sum of the samples before this one
+@group(0) @binding(5) var sum: texture_2d<f32>;
+@group(1) @binding(0) var<uniform> part: Part;
 
 // Spread of a star in pixels, and its true size in radians
 const STAR_BLUR = 0.55;
@@ -17,12 +24,6 @@ const STAR_SIZE = 1.3e-4;
 const GALAXY_POLE = vec3f(-0.50647, 0.85941, -0.07006);
 const GALAXY_CENTRE = vec3f(-0.10006, -0.13928, -0.98518);
 const BACKGROUND = vec3f(0.0011, 0.0012, 0.0015);
-
-fn decodeDirection(e: vec2f) -> vec3f {
-  let z = 1.0 - abs(e.x) - abs(e.y);
-  let folded = (1.0 - abs(e.yx)) * select(vec2f(-1.0), vec2f(1.0), e >= vec2f(0.0));
-  return normalize(vec3f(select(folded, e, z >= 0.0), z));
-}
 
 // Direction in xyz, and w = 1 if the ray reached the sky
 fn directionAt(p: vec2i) -> vec4f {
@@ -205,6 +206,14 @@ fn stars(c: Coverage, cells: f32, share: f32, faintest: f32, brightest: f32) -> 
   return mix(sum, average, blend);
 }
 
+fn add(p: vec2i, light: vec3f) {
+  var total = light * part.share;
+  if (part.sample > 0u) {
+    total += textureLoad(sum, p, 0).rgb;
+  }
+  textureStore(radiance, p, vec4f(total, 1.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let p = vec2i(id.xy);
@@ -214,7 +223,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let crossed = textureLoad(light, p, 0);
   let d = directionAt(p);
   if (d.w == 0.0 || crossed.a <= 0.0) {
-    textureStore(radiance, p, vec4f(crossed.rgb, 1.0));
+    add(p, crossed.rgb);
     return;
   }
 
@@ -240,5 +249,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   sky += stars(c, 9.0, 0.34, 4.5e-6, 1.5e-4);
   sky += stars(c, 34.0, 0.46, 5.0e-7, 4.5e-6);
   sky += stars(c, 118.0, 0.62, 6.0e-8, 5.0e-7);
-  textureStore(radiance, p, vec4f(crossed.rgb + crossed.a * sky, 1.0));
+  add(p, crossed.rgb + crossed.a * sky);
 }

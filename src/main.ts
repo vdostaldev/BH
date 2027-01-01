@@ -46,4 +46,7 @@ setInterval(() => {
   panel.update();
 }, UI_UPDATE_MS);
 
+// For the checks in scripts/smoke.cjs and the console of a desktop browser
+Object.assign(window, { app });
+
 void app.start();

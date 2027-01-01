@@ -62,6 +62,7 @@ function readableCanvas() {
     return texture;
   };
   let drawn = 0;
+  window.gpuIdle = () => device?.queue.onSubmittedWorkDone();
   window.nextFrames = async (count) => {
     await ready();
     const target = drawn + count;
@@ -83,6 +84,30 @@ function readableCanvas() {
     let text = '';
     for (let i = 0; i < pixels.length; i += 32768) text += String.fromCharCode(...pixels.subarray(i, i + 32768));
     return { width, height, base64: btoa(text) };
+  };
+}
+
+/**
+ * Runs in the page: frames come only when `advance` asks for them, and their time
+ * is set there. With `app.renderer.resetHistory()` before it, pictures can be repeated exactly.
+ */
+function manualClock() {
+  let time = 1000;
+  let waiting = [];
+  window.requestAnimationFrame = (callback) => waiting.push(callback);
+  window.cancelAnimationFrame = () => (waiting = []);
+  /** Before each frame `flow` is added to the simulation time, without moving the camera. */
+  window.advance = async (frames, { ms = 0, flow = 0 } = {}) => {
+    while (waiting.length === 0) await new Promise((done) => setTimeout(done, 20));
+    for (let i = 0; i < frames; i++) {
+      time += ms;
+      window.app.flowTime += flow;
+      const due = waiting;
+      waiting = [];
+      due.forEach((callback) => callback(time));
+      await window.gpuIdle();
+      await new Promise((done) => setTimeout(done));
+    }
   };
 }
 
@@ -277,6 +302,25 @@ async function checkDiskFormulas(page) {
   check(`GPU gas formulas match the tested ones (at most ${worst.toExponential(1)} off)`, worst < 2e-3);
 }
 
+/** Black stays black, grey stays grey, more light is never darker, and hues keep their order. */
+async function checkToneCurve(page) {
+  const levels = Array.from({ length: 60 }, (_, i) => 2 ** (i / 3 - 14));
+  const colours = [[1, 1, 1], [1.35, 0.95, 0.5], [0.85, 1, 1.35]]; // grey, amber, blue-white
+  const inputs = [[0, 0, 0], ...colours.flatMap((c) => levels.map((v) => c.map((x) => x * v)))].map((c) => [...c, 0, 0, 0, 0, 0]);
+  const output = await onGpu(page, ['tone.wgsl'], 'result = vec4f(toneCurve(a.xyz), 0.0);', inputs);
+  const problems = [];
+  const half = 0.5 / 255; // of an 8-bit step, which nobody can see
+  if (Math.max(...output[0]) > 1e-4) problems.push(`black becomes ${output[0]}`);
+  output.slice(1).forEach(([r, g, b], i) => {
+    const colour = Math.floor(i / levels.length);
+    const before = i % levels.length ? output[i] : [0, 0, 0];
+    if (g < before[1] - half) problems.push(`darker than a dimmer light: ${inputs[i + 1]}`);
+    const ordered = [Math.max(r, g, b) - Math.min(r, g, b) < half, r > g - half && g > b - half, b > g - half && g > r - half][colour];
+    if (!ordered) problems.push(`hue changed: ${inputs[i + 1].slice(0, 3)} to ${[r, g, b]}`);
+  });
+  check('tone curve keeps black, greys and the order of the colours', problems.length === 0, problems.slice(0, 5).join('\n     '));
+}
+
 /** The gas relies on noise with deviation 1 that changes equally fast in all directions. */
 async function checkNoise(page) {
   const source = fs.readFileSync(path.join(__dirname, '../src/shaders/noise.wgsl'), 'utf8');
@@ -332,6 +376,47 @@ async function checkNoise(page) {
   check(`noise is even in all directions (${info})`, even && Math.abs(deviation - 1) < 0.1 && Math.abs(mean) < 0.05, info);
 }
 
+/** A page with its own clock and without grain, so that two pictures differ only in what is tested. */
+async function openSteady(open, settings) {
+  const page = await open({ width: 240, height: 160, setup: (p) => p.addInitScript(manualClock) });
+  await page.evaluate(async (values) => {
+    while (!window.app?.renderer) await new Promise((done) => setTimeout(done, 20));
+    Object.assign(window.app.settings, { renderScale: 1, bloom: 0, ...values });
+    window.app.renderer.grain = 0;
+    await window.advance(1); // The first frame has no time step
+  }, settings);
+  return page;
+}
+const advance = (page, frames, motion) => page.evaluate(([n, m]) => window.advance(n, m), [frames, motion]);
+/** Starts from the same point every time. */
+const restart = (page, settings = {}) =>
+  page.evaluate((values) => {
+    Object.assign(window.app.settings, values);
+    Object.assign(window.app, { flowTime: 1, seconds: 0 });
+    window.app.renderer.resetHistory();
+  }, settings);
+
+const luminances = ({ data }) => Float32Array.from({ length: data.length / 4 }, (_, i) => 0.2126 * data[i * 4] + 0.7152 * data[i * 4 + 1] + 0.0722 * data[i * 4 + 2]);
+const average = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+/** Root mean square, in display values 0..255. */
+const apart = (a, b) => {
+  const [p, q] = [luminances(a), luminances(b)];
+  return Math.sqrt(average(p.map((v, i) => (v - q[i]) ** 2)));
+};
+/** How much pixels differ from the mean of the 5 × 5 around them. */
+function localContrast(image) {
+  const { width, height } = image;
+  const values = luminances(image);
+  let sum = 0;
+  for (let y = 2; y < height - 2; y++)
+    for (let x = 2; x < width - 2; x++) {
+      let mean = 0;
+      for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) mean += values[(y + j) * width + x + i] / 25;
+      sum += (values[y * width + x] - mean) ** 2;
+    }
+  return Math.sqrt(sum / ((width - 4) * (height - 4)));
+}
+
 /** Independent of each other, so they run at the same time. */
 const scenarios = {
   async doppler(open) {
@@ -362,7 +447,81 @@ const scenarios = {
     const page = await open({ path: 'empty' });
     await checkIntegrator(page);
     await checkDiskFormulas(page);
+    await checkToneCurve(page);
     await checkNoise(page);
+  },
+
+  async still(open) {
+    const page = await openSteady(open);
+    await restart(page);
+    const frames = [];
+    for (const count of [1, 1, 21, 1]) {
+      await advance(page, count);
+      frames.push(await picture(page));
+    }
+    const [early, late] = [apart(frames[0], frames[1]), apart(frames[2], frames[3])];
+    const settling = `${early.toFixed(2)} at first, ${late.toFixed(2)} after 23 frames`;
+    check(`a still picture settles (change per frame ${settling} of 255)`, late < 0.3 * early && late < 0.9, settling);
+
+    await restart(page, { samplesPerPixel: 8 });
+    await advance(page, 1);
+    const many = await picture(page);
+    const [one, eight] = [frames[0], many].map((image) => apart(image, frames[3]));
+    const light = average(luminances(many)) / average(luminances(frames[3]));
+    const info = `error ${one.toFixed(2)} with 1, ${eight.toFixed(2)} with 8; brightness ${light.toFixed(3)}`;
+    check(`8 samples per pixel are closer to the settled picture than 1 (${info})`, eight < 0.5 * one && Math.abs(light - 1) < 0.01, info);
+    await noErrors(page, 'no error with several samples');
+    await page.close();
+  },
+
+  async movingGas(open) {
+    const page = await openSteady(open);
+    // A part of the picture with as many pixels as on a tablet, so the gas moves as far per frame as there
+    await page.evaluate(() => {
+      const { renderer } = window.app;
+      const draw = renderer.draw.bind(renderer);
+      renderer.draw = (view, width, frame, timer) =>
+        draw(view, width, { ...frame, pose: { ...frame.pose, fieldOfView: 0.17, lookRight: -0.25, lookUp: -0.05 } }, timer);
+    });
+    await restart(page);
+    await advance(page, 12, { ms: 1000 / 60 }); // moves the camera and the gas
+    const moving = await picture(page);
+    await page.evaluate(() => window.app.renderer.resetHistory());
+    await advance(page, 1);
+    const single = await picture(page);
+    await advance(page, 23);
+    const exact = await picture(page);
+    const [contrast, noisy] = [moving, single].map((image) => localContrast(image) / localContrast(exact));
+    const [error, noise] = [moving, single].map((image) => apart(image, exact));
+    const info = `contrast ${contrast.toFixed(2)}, error ${error.toFixed(2)}; single frame ${noisy.toFixed(2)} and ${noise.toFixed(2)}`;
+    check(`moving gas is as sharp as standing gas, with less noise than one frame (${info})`, contrast > 0.9 && contrast < 1.1 && error < 0.85 * noise, info);
+    await page.close();
+  },
+
+  async bloomAndTiles(open) {
+    const page = await openSteady(open);
+    const render = async (settings, grid, frames = 1) => {
+      await page.evaluate((g) => window.app.renderer.fixTileGrid(g), grid);
+      await restart(page, settings);
+      await advance(page, frames, { ms: 20 });
+      return picture(page);
+    };
+    const whole = await render({ bloom: 1, samplesPerPixel: 2 }, { columns: 1, rows: 1 }, 3);
+    const tiled = await render({}, { columns: 5, rows: 3 }, 3);
+    const grid = await page.evaluate(() => window.app.renderer.tileGrid);
+    check('a picture made of 15 tiles is the same as one made at once', tiled.data.equals(whole.data) && grid.columns === 5, `${apart(whole, tiled)}`);
+
+    const [without, full] = [await render({ bloom: 0, samplesPerPixel: 1 }, null), await render({ bloom: 1 }, null)];
+    // Inside the shadow, beside the bright part of the disk
+    const beside = ({ at }) => average(Array.from({ length: 64 }, (_, i) => at(117 + (i % 8), 64 + Math.floor(i / 8))[2]));
+    const [dark, lit] = [beside(without), beside(full)];
+    // Display values are roughly the root of the light that leaves the screen
+    const emitted = (image) => average(luminances(image).map((v) => (v / 255) ** 2.2));
+    const total = emitted(full) / emitted(without);
+    const info = `beside the disk ${dark.toFixed(1)} without, ${lit.toFixed(1)} with it; whole picture × ${total.toFixed(3)}`;
+    check(`bloom spreads light without adding any (${info})`, lit > dark + 1 && lit < 30 && Math.abs(total - 1) < 0.03, info);
+    await noErrors(page, 'no error with tiles and bloom');
+    await page.close();
   },
 
   async drawing(open) {

@@ -8,12 +8,22 @@ Units everywhere: Schwarzschild radius rs = 1, c = 1. So M = 1/2, and a = spin /
 
     noise.wgsl    once at the start: tiling 3D noise (128³, four channels, deviation 1) for the gas
     trace.wgsl    one ray per pixel, backwards, through gas.wgsl. Writes sky direction (rg32float, octahedral,
-                  x > 2 means no sky) and light met on the way (rgba16float, alpha = transparency)
-    sky.wgsl      looks the sky up with ray differentials, writes linear radiance (rgba16float)
-    (milestone 4) temporal anti-aliasing, bloom
-    display.wgsl  exposure, tone curve, grain, sRGB
+                  x > 2 means no sky), light met on the way (rgba16float, alpha = transparency) and the
+                  anchor (rg32float): the point of the disk or the sky that gives most of the light
+    sky.wgsl      looks the sky up with ray differentials, adds linear radiance (rgba16float)
+    temporal.wgsl mixes in the earlier frames
+    bloom.wgsl    light scattered in the lens, skipped at bloom 0
+    display.wgsl  scaling to the canvas, exposure, tone curve (tone.wgsl, AgX), grain
 
-Tracing happens at `renderScale` times the canvas size. The display pass scales to the canvas.
+Tracing happens at `renderScale` times the canvas size. The display pass scales to the canvas. The step view shows the traced numbers directly: one ray through each pixel centre, no temporal pass, bloom, tone curve or grain.
+
+## Samples, history and tiles
+
+- Every sample has one offset inside the pixel, the same for the whole picture, and its own shift of the samples inside the disk (src/core/jitter.ts). `samplesPerPixel` repeats trace and sky and adds up.
+- The temporal pass looks for the anchor of a pixel among the anchors of the previous frame, after turning gas back along its orbit by `orbitalSpeed(r)` × elapsed time. This works for every image of the disk and for a moving camera, where a straight projection would be wrong. Anything new that glows needs an anchor, or it is treated as standing still and is only held in check by the range of colours around the pixel.
+- src/core/motion.ts decides when the history is dropped: new size, a changed setting that alters the traced picture, a jump of the camera or of time. `renderer.resetHistory()` also restarts all sequences, so the same input gives the same pictures again.
+- The trace is cut into tiles with a submit each, so that no command buffer runs for long. src/core/tiles.ts chooses the grid from the measured GPU time per unit of work. `renderer.fixTileGrid({ columns, rows })` holds it constant for measurements, `null` releases it.
+- The GPU timer measures from the beginning of the first tile to the end of the last compute pass, and the display pass.
 
 Physics that decides the picture exists twice: TypeScript in src/physics (tested with vitest) and WGSL in src/shaders, with the same names. The smoke test runs the WGSL on a list of inputs and compares it with the TypeScript.
 

@@ -60,6 +60,15 @@ fn advance(ray: Ray, h2: f32, dt: f32) -> Ray {
   );
 }
 
+/// Point between two points of a ray, on the cubic that matches both velocities.
+/// s runs from 0 at a to 1 at b.
+fn between(a: Ray, b: Ray, dt: f32, s: f32) -> vec3f {
+  let s2 = s * s;
+  let s3 = s2 * s;
+  return (2.0 * s3 - 3.0 * s2 + 1.0) * a.x + (s3 - 2.0 * s2 + s) * dt * a.v
+    + (3.0 * s2 - 2.0 * s3) * b.x + (s3 - s2) * dt * b.v;
+}
+
 /// The bare loop, without anything in the way of the ray.
 fn traceRay(start: vec3f, velocity: vec3f, stepSize: f32, maxSteps: u32, escapeRadius: f32) -> TraceResult {
   var ray = Ray(start, velocity);

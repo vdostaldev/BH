@@ -44,7 +44,6 @@ fn turbulence(p: vec3f, r: f32, height: f32) -> vec2f {
 
 /// Adds the light met between two points of a ray. `light.rgb` is the light so
 /// far, `light.a` the share of light from further back that still gets through.
-/// The path between the points is the cubic that matches both velocities.
 fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: ptr<function, vec4f>) {
   let ra = length(a.x.xz);
   let rb = length(b.x.xz);
@@ -74,11 +73,7 @@ fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: 
   let ds = span / count;
 
   for (var i = 0.0; i < count; i += 1.0) {
-    let s = from_ + (i + jitter) * ds;
-    let s2 = s * s;
-    let s3 = s2 * s;
-    let p = (2.0 * s3 - 3.0 * s2 + 1.0) * a.x + (s3 - 2.0 * s2 + s) * dt * a.v
-      + (3.0 * s2 - 2.0 * s3) * b.x + (s3 - s2) * dt * b.v;
+    let p = between(a, b, dt, from_ + (i + jitter) * ds);
     let r = length(p.xz);
     if (r <= view.diskInner || r >= view.diskOuter) {
       continue;

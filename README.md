@@ -9,7 +9,7 @@ Site: https://vdostaldev.github.io/BH/
 1. WebGPU running, errors on screen, deployed: runs on the iPad in Safari 27.2
 2. Lensed stars and correct shadow: runs on the iPad, the shadow matches the predicted edge
 3. Disk, flow, Doppler and redshift: built, waiting for a check on the iPad
-4. HDR look and anti-aliasing
+4. HDR look and anti-aliasing: built, waiting for a check on the iPad
 5. Touch controls and sliders
 6. Benchmark
 7. Gas cloud, photon mode, free fall

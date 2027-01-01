@@ -223,6 +223,34 @@ describe('GpuTimer', () => {
     expect(timer.milliseconds()).toBeCloseTo(8, 1);
   });
 
+  test('measures a frame that is split into more submits and passes than there are queries', async () => {
+    const { gpu, timer } = await calibrated({});
+    const { device } = gpu;
+    gpu.setFrame(2);
+    timer.beginFrame();
+    const { first, last } = timer.computeSpan();
+    for (let i = 0; i < 20; i++) {
+      const encoder = device.createCommandEncoder();
+      encoder.beginComputePass(i === 0 ? first : i === 19 ? last : {}).end();
+      if (i === 19) {
+        encoder.beginRenderPass({ colorAttachments: [], ...timer.renderPass() }).end();
+        timer.resolve(encoder);
+      }
+      device.queue.submit([encoder.finish()]);
+    }
+    const reading = await timer.afterSubmit();
+    expect(reading!.estimated).toBe(false);
+    expect(reading!.ms).toBeCloseTo(40.1, 1);
+  });
+
+  test('the estimate counts from the first submit of a frame if it is told when that was', async () => {
+    const { gpu, timer } = await calibrated({}, false);
+    const started = gpu.now;
+    timer.beginFrame();
+    gpu.now += 30;
+    expect((await timer.afterSubmit(started))!.ms).toBeCloseTo(30, 0);
+  });
+
   test('submits in flight at the same time do not share queries', async () => {
     const { gpu, timer } = await calibrated({});
     const used: number[] = [];

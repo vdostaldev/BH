@@ -42,7 +42,7 @@ interface Slot {
 const show = (ms: number | null) => (ms === null ? 'missing' : ms.toPrecision(3));
 
 /**
- * GPU time per submit. Timestamps are used only after `calibrate` found that
+ * GPU time per frame, which can be one submit or several. Timestamps are used only after `calibrate` found that
  * they agree with the clock, and only as long as real frames do not contradict
  * them. Otherwise it is the time the queue needs to report completion, which
  * also contains callback delay and must be labelled as estimated.
@@ -127,15 +127,29 @@ export class GpuTimer {
     this.recent = [];
   }
 
-  /** Call once per submit, before its first pass. */
+  /** Call once per frame, before its first pass. */
   beginFrame(): void {
     this.kinds = [];
     this.current = this.slots.find((s) => !s.busy) ?? null;
   }
 
-  /** Put into the descriptor of a compute pass. Up to 16 passes per submit are measured. */
+  /** Put into the descriptor of a compute pass. Up to 16 passes per frame are measured. */
   computePass(): { timestampWrites?: GPUComputePassTimestampWrites } {
     return this.pass('compute');
+  }
+
+  /**
+   * One measurement over any number of passes, also in different submits: from
+   * the beginning of the first to the end of the last, which must be two passes.
+   */
+  computeSpan(): Record<'first' | 'last', { timestampWrites?: GPUComputePassTimestampWrites }> {
+    const { timestampWrites } = this.pass('compute');
+    if (!timestampWrites) return { first: {}, last: {} };
+    const { querySet, beginningOfPassWriteIndex, endOfPassWriteIndex } = timestampWrites;
+    return {
+      first: { timestampWrites: { querySet, beginningOfPassWriteIndex } },
+      last: { timestampWrites: { querySet, endOfPassWriteIndex } },
+    };
   }
 
   /** Put into the descriptor of a render pass. */
@@ -143,6 +157,7 @@ export class GpuTimer {
     return this.pass('render');
   }
 
+  /** Call at the end of the last command buffer of a frame. */
   resolve(encoder: GPUCommandEncoder): void {
     const { querySet, resolveBuffer, current } = this;
     if (!querySet || !resolveBuffer || !current || this.kinds.length === 0) return;
@@ -155,9 +170,12 @@ export class GpuTimer {
     encoder.copyBufferToBuffer(resolveBuffer, at, current.buffer, 0, SLOT_BYTES);
   }
 
-  /** Call right after queue.submit. Gives the GPU time of this submit, or null if the device was lost. */
-  async afterSubmit(): Promise<Reading | null> {
-    const sample = await this.measure();
+  /**
+   * Call right after the last queue.submit of a frame, with the time of the first
+   * one if there were several. Gives the GPU time, or null if the device was lost.
+   */
+  async afterSubmit(submitted = performance.now()): Promise<Reading | null> {
+    const sample = await this.measure(submitted);
     if (!sample) return null;
     this.check(sample);
     const { source, scale } = this.verdict;
@@ -186,9 +204,8 @@ export class GpuTimer {
     };
   }
 
-  /** Times the last submit by the clock and, if possible, by timestamps. */
-  private async measure(): Promise<Sample | null> {
-    const submitted = performance.now();
+  /** Times the last frame by the clock and, if possible, by timestamps. */
+  private async measure(submitted = performance.now()): Promise<Sample | null> {
     const slot = this.kinds.length > 0 ? this.current : null;
     const kinds = this.kinds;
     this.current = null;
