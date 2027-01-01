@@ -1,0 +1,24 @@
+{
+  "name": "event-horizon-bench",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "test": "vitest run",
+    "smoke": "node scripts/smoke.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@webgpu/types": "^0.1.74",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@fontsource/b612": "^6.0.1",
+    "@fontsource/b612-mono": "^6.0.1"
+  }
+}

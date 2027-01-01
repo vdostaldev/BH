@@ -1,0 +1,174 @@
+import { fitCanvas, type PixelSize } from './core/canvasSize';
+import type { ErrorLog } from './core/errorLog';
+import { FrameGate } from './core/frameGate';
+import { FrameStats, detectDisplayRate } from './core/frameStats';
+import { StartupError, createGpuContext, type GpuContext } from './gpu/context';
+import { ShaderError, compileShader } from './gpu/shader';
+import { TestCard } from './gpu/testCard';
+import { GpuTimer } from './gpu/timer';
+
+const LONGEST_STEP_MS = 100;
+const FRAMES_IN_FLIGHT = 2;
+
+export function logException(log: ErrorLog, error: unknown): void {
+  if (error instanceof ShaderError) log.add('shader', error.message, error.detail);
+  else if (error instanceof StartupError) log.add('startup', error.message);
+  else if (error instanceof Error) log.add('javascript', `${error.name}: ${error.message}`, error.stack);
+  else log.add('javascript', String(error));
+}
+
+/** Owns the GPU device, the frame loop and the numbers shown in the readout. */
+export class App {
+  gpu: GpuContext | null = null;
+  size: PixelSize = { width: 0, height: 0 };
+  private timer: GpuTimer | null = null;
+  private scene: TestCard | null = null;
+  private canvasContext: GPUCanvasContext | null = null;
+  private frameRequest = 0;
+  private lastTime: number | null = null;
+  private seconds = 0;
+  private starting = false;
+  private gate = new FrameGate(FRAMES_IN_FLIGHT);
+  private readonly displayStats = new FrameStats(1000);
+  private readonly drawnStats = new FrameStats(1000);
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly log: ErrorLog,
+    private readonly onStateChange: () => void,
+  ) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.pause();
+      else this.resume();
+    });
+  }
+
+  /** False after a lost device, a failed start or an exception in a frame. */
+  get healthy(): boolean {
+    return this.starting || this.scene !== null;
+  }
+
+  /** Frames actually drawn per second, not callbacks of the display loop. */
+  get fps(): number | null {
+    return this.drawnStats.fps();
+  }
+
+  get displayRate(): number | null {
+    return detectDisplayRate(this.displayStats.intervals());
+  }
+
+  get gpuTime(): { ms: number; estimated: boolean } | null {
+    const ms = this.timer?.milliseconds() ?? null;
+    return ms === null || !this.timer ? null : { ms, estimated: this.timer.estimated };
+  }
+
+  async start(): Promise<void> {
+    if (this.starting) return;
+    this.starting = true;
+    this.halt();
+    this.gpu?.release();
+    this.gpu = null;
+    try {
+      const gpu = await createGpuContext(this.log, () => this.halt());
+      this.gpu = gpu;
+      const format = navigator.gpu.getPreferredCanvasFormat();
+      const scene = await TestCard.create(gpu.device, format);
+      const context = this.canvas.getContext('webgpu');
+      if (!context) throw new StartupError('The canvas refused a WebGPU context.');
+      context.configure({ device: gpu.device, format, alphaMode: 'opaque' });
+      this.canvasContext = context;
+      this.timer = new GpuTimer(gpu.device, gpu.hasTimestamps);
+      this.gate = new FrameGate(FRAMES_IN_FLIGHT);
+      this.size = { width: 0, height: 0 };
+      this.scene = scene;
+    } catch (error) {
+      logException(this.log, error);
+    } finally {
+      this.starting = false;
+    }
+    if (!document.hidden) this.resume();
+    this.onStateChange();
+  }
+
+  /** Compiles a broken shader through the normal path, to show what an error looks like. */
+  async raiseShaderError(): Promise<void> {
+    if (!this.gpu) return;
+    const broken = '@compute @workgroup_size(1)\nfn main() {\n  let mass = horizon * 2.0;\n}\n';
+    try {
+      await compileShader(this.gpu.device, 'selftest.wgsl', broken);
+    } catch (error) {
+      logException(this.log, error);
+    }
+  }
+
+  /** Destroys the device without announcing it, so it counts as a real loss. */
+  dropDevice(): void {
+    this.gpu?.device.destroy();
+  }
+
+  private pause(): void {
+    cancelAnimationFrame(this.frameRequest);
+    this.frameRequest = 0;
+  }
+
+  private resume(): void {
+    if (this.frameRequest || !this.scene) return;
+    this.resetStats();
+    this.lastTime = null;
+    this.frameRequest = requestAnimationFrame(this.frame);
+  }
+
+  private halt(): void {
+    this.pause();
+    this.scene = null;
+    this.timer = null;
+    this.resetStats();
+    this.onStateChange();
+  }
+
+  private resetStats(): void {
+    this.displayStats.reset();
+    this.drawnStats.reset();
+  }
+
+  private readonly frame = (time: number): void => {
+    try {
+      this.render(time);
+      this.frameRequest = requestAnimationFrame(this.frame);
+    } catch (error) {
+      logException(this.log, error);
+      this.halt();
+    }
+  };
+
+  private render(time: number): void {
+    const { scene, timer, gpu, gate, canvasContext } = this;
+    if (!scene || !timer || !gpu || !canvasContext) return;
+
+    this.displayStats.push(time);
+    if (!gate.enter()) return;
+    this.drawnStats.push(time);
+    if (this.lastTime !== null) this.seconds += Math.min(time - this.lastTime, LONGEST_STEP_MS) / 1000;
+    this.lastTime = time;
+
+    const box = this.canvas.getBoundingClientRect();
+    const size = fitCanvas(
+      box.width,
+      box.height,
+      window.devicePixelRatio,
+      gpu.device.limits.maxTextureDimension2D,
+    );
+    if (size.width !== this.size.width || size.height !== this.size.height) {
+      this.canvas.width = size.width;
+      this.canvas.height = size.height;
+      scene.resize(size);
+      this.size = size;
+    }
+    scene.draw(canvasContext.getCurrentTexture().createView(), this.seconds, timer);
+    // Rejects only when the device is lost, which is reported elsewhere
+    gpu.device.queue.onSubmittedWorkDone().then(
+      () => gate.leave(),
+      () => {},
+    );
+  }
+}

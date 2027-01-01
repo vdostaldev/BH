@@ -1,0 +1,243 @@
+:root {
+  --ground: #141412;
+  --ink: #e8e3d5;
+  --quiet: #a8a498;
+  --rule: #3b3a35;
+  --signal: #b5321b;
+  --edge: 12px;
+  --top: max(var(--edge), env(safe-area-inset-top));
+  --right: max(var(--edge), env(safe-area-inset-right));
+  --bottom: max(var(--edge), env(safe-area-inset-bottom));
+  --left: max(var(--edge), env(safe-area-inset-left));
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #000;
+  color: var(--ink);
+  font: 15px/1.45 'B612', sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#view {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid currentColor;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  touch-action: manipulation;
+}
+
+button:active {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.offscreen {
+  position: fixed;
+  top: 0;
+  left: -100vw;
+}
+
+.readout {
+  position: absolute;
+  top: var(--top);
+  left: var(--left);
+  padding: 4px 8px;
+  background: var(--ground);
+  font: 13px/20px 'B612 Mono', monospace;
+  white-space: pre;
+  pointer-events: none;
+}
+
+.toggle {
+  position: absolute;
+  top: var(--top);
+  right: var(--right);
+  z-index: 2;
+  border: 0;
+  background: var(--ground);
+}
+
+/* Landscape: a column on the right, its text below the toggle. Portrait: a sheet at the bottom. */
+.panel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: calc(340px + var(--right));
+  padding-top: calc(var(--top) + 52px);
+  background: var(--ground);
+}
+
+.scroll {
+  flex: 1;
+  min-width: 0;
+  padding: 8px calc(var(--right) + 8px) calc(var(--bottom) + 12px) 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (orientation: portrait) {
+  .panel {
+    top: auto;
+    left: 0;
+    width: auto;
+    max-height: 52%;
+    padding-top: 0;
+  }
+
+  .scroll {
+    padding: 24px calc(var(--right) + 12px) calc(var(--bottom) + 16px) calc(var(--left) + 12px);
+  }
+}
+
+.panel h1 {
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.panel h2 {
+  margin-top: 36px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.panel p {
+  margin-top: 6px;
+  max-width: 44ch;
+  color: var(--quiet);
+}
+
+.panel dl {
+  display: grid;
+  grid-template-columns: 9.5em minmax(0, 1fr);
+  margin: 22px 0 16px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.panel dt,
+.panel dd {
+  padding: 7px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.panel dt {
+  color: var(--quiet);
+}
+
+.panel dd {
+  font-family: 'B612 Mono', monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* Errors are printed dark on light, the reverse of everything else on screen. */
+.errors {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  max-height: 60%;
+  padding: 14px calc(var(--right) + 8px) calc(var(--bottom) + 8px) calc(var(--left) + 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--ink);
+  color: var(--ground);
+  color-scheme: light;
+}
+
+.errors header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.errors h2 {
+  flex: 1;
+  color: var(--signal);
+  font-size: 23px;
+  white-space: nowrap;
+}
+
+.errors button:active {
+  background: var(--ground);
+  color: var(--ink);
+}
+
+.errors ol {
+  padding: 0;
+  list-style: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.errors li {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #b9b4a5;
+}
+
+.errors h3 {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.errors li p {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.errors pre {
+  margin-top: 8px;
+  overflow-x: auto;
+  font: 12px/18px 'B612 Mono', monospace;
+}

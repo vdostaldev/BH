@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Event Horizon Bench</title>
+    <link rel="icon" href="data:," />
+    <script>
+      // Runs before the app bundle. If the bundle fails to load or to start,
+      // the error is still shown on screen and can be copied.
+      (function () {
+        var boot = { errors: [], started: false };
+        window.__boot = boot;
+        function show() {
+          if (boot.started || !document.body) return;
+          var box = document.getElementById('boot');
+          if (!box) {
+            box = document.createElement('div');
+            box.id = 'boot';
+            box.style.cssText =
+              'position:fixed;inset:0;overflow:auto;padding:max(24px,env(safe-area-inset-top)) 24px;background:#e8e3d5;color:#141412;font:16px/1.5 ui-monospace,Menlo,monospace;-webkit-user-select:text;user-select:text';
+            var button = document.createElement('button');
+            button.textContent = 'Copy error';
+            button.style.cssText =
+              'min-height:44px;padding:0 16px;font:inherit;background:#141412;color:#e8e3d5;border:0';
+            var pre = document.createElement('pre');
+            pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font:inherit';
+            button.onclick = function () {
+              navigator.clipboard.writeText(pre.textContent).then(
+                function () { button.textContent = 'Copied'; },
+                function () { button.textContent = 'Copy failed, select the text'; }
+              );
+            };
+            box.append(button, pre);
+            document.body.append(box);
+          }
+          box.querySelector('pre').textContent =
+            'The app did not start.\n\n' + boot.errors.join('\n\n') + '\n\n' + navigator.userAgent;
+        }
+        function record(text) {
+          if (boot.started) return;
+          boot.errors.push(text);
+          show();
+        }
+        window.addEventListener('error', function (e) {
+          var file = e.target && e.target !== window && (e.target.src || e.target.href);
+          record(file
+            ? 'Could not load ' + file
+            : e.message + '\n' + e.filename + ':' + e.lineno + ':' + e.colno + '\n' + ((e.error && e.error.stack) || ''));
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          record('Unhandled promise rejection: ' + ((e.reason && (e.reason.stack || e.reason.message)) || e.reason));
+        });
+        setTimeout(function () {
+          record('The app script has not started after 10 seconds.');
+        }, 10000);
+      })();
+    </script>
+  </head>
+  <body>
+    <canvas id="view" aria-label="Rendered view"></canvas>
+    <div id="interface"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
