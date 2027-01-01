@@ -95,3 +95,25 @@ describe('a camera at rest close to the hole', () => {
     expect(at(r, edge * 1.002).fate).toBe('escaped');
   });
 });
+
+describe('rays that start inside the photon sphere', () => {
+  const trace = (r: number, velocity: Vec3) => traceRay([r, 0, 0], velocity, DEFAULT_TRACE);
+
+  test.each([1.4, 1, 0.5, 0.05])('straight outwards from r = %f they escape', (r) => {
+    expect(trace(r, [1, 0, 0]).fate).toBe('escaped');
+  });
+
+  test.each([1.4, 1, 0.5])('inwards from r = %f they are lost at once', (r) => {
+    expect(trace(r, [-1, 0.2, 0])).toMatchObject({ fate: 'captured', steps: 0 });
+  });
+
+  test('outwards, but with a larger impact parameter than the critical one, they fall back', () => {
+    expect(trace(1, [1, CRITICAL_IMPACT * 1.02, 0]).fate).toBe('captured');
+    expect(trace(1, [1, CRITICAL_IMPACT * 0.98, 0]).fate).toBe('escaped');
+  });
+
+  test('a very fast start does not jump over anything', () => {
+    // Close to the direction from which no light comes, the velocity grows without limit
+    expect(trace(0.5, [Math.hypot(1, 300), 300, 0]).fate).toBe('captured');
+  });
+});

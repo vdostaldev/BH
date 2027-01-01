@@ -3,6 +3,12 @@
 // transparency in alpha. `anchor` names the point that gives most of the light,
 // so that the temporal pass can find it in the previous frame.
 
+// Pipelines are built with and without the code for gas clouds. Skipped by a uniform,
+// that code still doubled the time per frame on the software GPU.
+override CLOUDS: bool = false;
+// Counting costs time too, so only the benchmark does it
+override COUNTING: bool = false;
+
 @group(0) @binding(1) var skyDirection: texture_storage_2d<rg32float, write>;
 @group(0) @binding(2) var light: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(0) var<uniform> part: Part;
@@ -25,7 +31,10 @@ fn middleOfDisk(a: Ray, b: Ray, dt: f32) -> vec2f {
 
 /// Returns the number of steps.
 fn tracePixel(id: vec2u) -> u32 {
-  let velocity = launch(view.position, pixelDirection(vec2f(id) + part.subpixel));
+  let direction = pixelDirection(vec2f(id) + part.subpixel);
+  let launched = launchFrom(view.position, direction, view.observerEnergy, view.observerInfall);
+  let velocity = launched.velocity;
+  observerShift = launched.shift;
   let h = cross(view.position, velocity);
   let h2 = dot(h, h);
   // Spreads the sampling error of the disk evenly over neighbours (interleaved
@@ -49,13 +58,21 @@ fn tracePixel(id: vec2u) -> u32 {
       fate = now;
       break;
     }
-    let dt = stepLength(r, view.stepSize);
+    let dt = timeStep(ray, r, view.stepSize);
     let next = advance(ray, h2, dt);
     steps++;
-    if (view.diskDensity > 0.0) {
+    if (CLOUDS || view.diskDensity > 0.0) {
       crossings += i32(ray.x.y * next.x.y < 0.0);
       let before = luminance(met.rgb);
-      crossDisk(ray, next, dt, h.y, jitter, &met);
+      if (CLOUDS) {
+        crossCloud(ray, next, dt, h.y, jitter, false, &met);
+      }
+      if (view.diskDensity > 0.0) {
+        crossDisk(ray, next, dt, h.y, jitter, &met);
+      }
+      if (CLOUDS) {
+        crossCloud(ray, next, dt, h.y, jitter, true, &met);
+      }
       let gained = luminance(met.rgb) - before;
       // The third image of the disk and all later ones are rings thinner than a
       // pixel. They stand still, whatever the gas in them does, so they get no anchor.
@@ -88,9 +105,6 @@ fn tracePixel(id: vec2u) -> u32 {
   textureStore(light, id, met);
   return steps;
 }
-
-/// Set when the pipeline is made. Counting costs time, so only the benchmark does it.
-override COUNTING: bool = false;
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) inTile: vec3u, @builtin(local_invocation_index) index: u32) {

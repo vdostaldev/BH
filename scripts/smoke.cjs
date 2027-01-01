@@ -475,26 +475,6 @@ const scenarios = {
     await page.close();
   },
 
-  async benchmarkButtons(open) {
-    const page = await open({ width: 834, height: 700 });
-    // Frames in 1080p take seconds here, and a stop waits for those on their way
-    page.setDefaultTimeout(80_000);
-    await settled(page);
-    await press(page, 'Open panel');
-    await press(page, 'Start quick run');
-    await press(page, 'Close panel');
-    await page.waitForFunction(() => window.app.canvas.width === 1920);
-    const stop = page.getByRole('button', { name: 'Stop', exact: true });
-    check('stop button is on screen while the panel is closed', await stop.isVisible());
-    await page.waitForFunction(() => /warming up|measuring/i.test(document.querySelector('.bench-bar').textContent));
-    await stop.tap();
-    await page.waitForFunction(() => window.app.canvas.width !== 1920);
-    await settled(page);
-    check('the picture goes on after stopping a test', true);
-    await noErrors(page, 'no error from a stopped test');
-    await page.close();
-  },
-
   async doppler(open) {
     const page = await open({ width: 420, height: 290 });
     // The hole is right of the middle, so both strips lie on the disk beside it
@@ -730,9 +710,31 @@ const pictures = {
     await settled(page);
     await shot(page, 'without-doppler');
   },
+
+  // Last, because it needs most of the computer
+  async benchmarkButtons(open) {
+    const page = await open({ width: 834, height: 700 });
+    // Frames in 1080p take seconds here, and a stop waits for those on their way
+    page.setDefaultTimeout(110_000);
+    await settled(page);
+    await press(page, 'Open panel');
+    await press(page, 'Start quick run');
+    await press(page, 'Close panel');
+    await page.waitForFunction(() => window.app.canvas.width === 1920);
+    const stop = page.getByRole('button', { name: 'Stop', exact: true });
+    check('stop button is on screen while the panel is closed', await stop.isVisible());
+    await page.waitForFunction(() => /warming up|measuring/i.test(document.querySelector('.bench-bar').textContent));
+    await stop.tap();
+    await page.waitForFunction(() => window.app.canvas.width !== 1920);
+    await settled(page);
+    check('the picture goes on after stopping a test', true);
+    await noErrors(page, 'no error from a stopped test');
+    await page.close();
+  },
 };
 
-async function main() {
+/** Runs each function with `open`, which gives it a fresh page. Ends the process. */
+async function main(list) {
   await new Promise((done) => server.listen(0, done));
   const address = `http://localhost:${server.address().port}${PREFIX}`;
   const browser = await chromium.launch({ args: SOFTWARE_GPU });
@@ -752,7 +754,7 @@ async function main() {
     return page;
   }
 
-  const queue = Object.entries(SHOTS ? pictures : scenarios).filter(([name]) => !ONLY || name === ONLY);
+  const queue = Object.entries(list).filter(([name]) => !ONLY || name === ONLY);
   const worker = async () => {
     for (let next = queue.shift(); next; next = queue.shift()) {
       const [name, run] = next;
@@ -763,13 +765,18 @@ async function main() {
   await browser.close();
 }
 
-main()
-  .catch((error) => {
-    failures++;
-    console.error(error);
-  })
-  .finally(() => {
-    server.close();
-    console.log(failures ? `${failures} failed` : 'all passed');
-    process.exit(failures ? 1 : 0);
-  });
+const runAll = (list) =>
+  main(list)
+    .catch((error) => {
+      failures++;
+      console.error(error);
+    })
+    .finally(() => {
+      server.close();
+      console.log(failures ? `${failures} failed` : 'all passed');
+      process.exit(failures ? 1 : 0);
+    });
+
+// Other check scripts use the same browser, server and helpers
+module.exports = { runAll, check, picture, onGpu, press, settled, running, noErrors };
+if (require.main === module) runAll(SHOTS ? pictures : scenarios);

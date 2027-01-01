@@ -13,27 +13,33 @@ import {
   type TileGrid,
   type Workload,
 } from '../core/tiles';
+import type { ExperimentsFrame } from '../experiments';
 import { blackbodyTable } from '../physics/blackbody';
 import { ISCO, orbitalSpeed } from '../physics/disk';
+import { hovering, movingShadowAngle } from '../physics/fall';
 import { flowLayers } from '../physics/flow';
-import { shadowAngle } from '../physics/schwarzschild';
 import blackbodySource from '../shaders/blackbody.wgsl?raw';
 import diskSource from '../shaders/disk.wgsl?raw';
+import cloudSource from '../shaders/cloud.wgsl?raw';
+import cloudCommonSource from '../shaders/cloudCommon.wgsl?raw';
 import countSource from '../shaders/count.wgsl?raw';
 import gasSource from '../shaders/gas.wgsl?raw';
 import geodesicSource from '../shaders/geodesic.wgsl?raw';
 import noiseSource from '../shaders/noise.wgsl?raw';
+import observerSource from '../shaders/observer.wgsl?raw';
 import octahedralSource from '../shaders/octahedral.wgsl?raw';
 import skySource from '../shaders/sky.wgsl?raw';
 import traceSource from '../shaders/trace.wgsl?raw';
 import viewSource from '../shaders/view.wgsl?raw';
+import { CloudMap } from './cloudMap';
 import { bind, pipelineLayout, read, sampler, table, target, uniform, write } from './layouts';
+import { PhotonLines } from './photonLines';
 import { PostProcess, type Pair } from './post';
 import { buildPipeline, compileShader } from './shader';
 import { StepCounter } from './stepCounter';
 import type { GpuTimer, Reading } from './timer';
 
-const VIEW_FLOATS = 60;
+const VIEW_FLOATS = 64;
 const NOISE_SIZE = 128;
 const BLACKBODY_ENTRIES = 256;
 /** Far enough for the remaining deflection to be much smaller than a pixel. */
@@ -55,6 +61,8 @@ export interface Frame {
   showSteps: boolean;
   /** Draw the outline that theory predicts for the shadow. */
   markShadow: boolean;
+  /** Left out, the camera hovers and nothing is added to the scene. */
+  experiments?: ExperimentsFrame;
 }
 
 export interface Drawn {
@@ -69,6 +77,7 @@ export interface Drawn {
 interface TracePipelines {
   plain: GPUComputePipeline;
   counting: GPUComputePipeline;
+  clouds: GPUComputePipeline;
 }
 
 /** Made once per device and shared by all frames. */
@@ -116,6 +125,8 @@ export class Renderer {
   private constructor(
     private readonly device: GPUDevice,
     private readonly assets: Assets,
+    private readonly clouds: CloudMap,
+    private readonly lines: PhotonLines,
     private readonly tracePipelines: TracePipelines,
     private readonly counter: StepCounter,
     private readonly skyPipeline: GPUComputePipeline,
@@ -128,9 +139,21 @@ export class Renderer {
       compileShader(
         device,
         'trace.wgsl',
-        [viewSource, octahedralSource, geodesicSource, diskSource, blackbodySource, gasSource, countSource, traceSource].join('\n'),
+        [
+          viewSource,
+          octahedralSource,
+          geodesicSource,
+          observerSource,
+          diskSource,
+          blackbodySource,
+          gasSource,
+          cloudCommonSource,
+          cloudSource,
+          countSource,
+          traceSource,
+        ].join('\n'),
       ),
-      compileShader(device, 'sky.wgsl', [viewSource, octahedralSource, blackbodySource, skySource].join('\n')),
+      compileShader(device, 'sky.wgsl', [viewSource, octahedralSource, observerSource, blackbodySource, skySource].join('\n')),
       PostProcess.create(device, canvasFormat),
     ]);
     const compute = GPUShaderStage.COMPUTE;
@@ -154,6 +177,7 @@ export class Renderer {
             read(3, compute, 'float', '3d'),
             sampler(4, compute),
             table(5, compute),
+            read(6, compute, 'float'),
           ],
         }),
         device.createBindGroupLayout({ entries: [uniform(0, compute, true), write(1, 'rg32float')] }),
@@ -168,10 +192,13 @@ export class Renderer {
           compute: { module: trace, entryPoint: 'main', constants },
         }),
       );
-    const [noisePipeline, plain, counting, skyPipeline] = await Promise.all([
+    const [clouds, lines, noisePipeline, plain, counting, withClouds, skyPipeline] = await Promise.all([
+      CloudMap.create(device),
+      PhotonLines.create(device, canvasFormat),
       build('noise.wgsl', noise, [write(0, 'rgba16float', '3d')]),
       buildTrace({}),
       buildTrace({ COUNTING: 1 }),
+      buildTrace({ CLOUDS: 1 }),
       build(
         'sky.wgsl',
         sky,
@@ -186,7 +213,16 @@ export class Renderer {
         [uniform(0, compute, true)],
       ),
     ]);
-    return new Renderer(device, createAssets(device, noisePipeline), { plain, counting }, counter, skyPipeline, post);
+    return new Renderer(
+      device,
+      createAssets(device, noisePipeline),
+      clouds,
+      lines,
+      { plain, counting, clouds: withClouds },
+      counter,
+      skyPipeline,
+      post,
+    );
   }
 
   /** The grid of the last frame, per sample. */
@@ -239,6 +275,7 @@ export class Renderer {
     if (!motion.usable) this.samples = 0;
     // The step view skips the temporal pass, so nothing fits the frame after it
     if (frame.showSteps) this.motion.forget();
+    this.clouds.update(frame.experiments?.clouds ?? []);
     const parts = this.writeParts(tiles, samples, frame.showSteps);
     this.writeView(frame, camera, motion, canvasWidth, samples);
     const now = (this.frames % 2) as 0 | 1;
@@ -256,12 +293,16 @@ export class Renderer {
       started ??= performance.now();
       encoder = device.createCommandEncoder();
     };
+    this.clouds.draw(encoder);
+    const { plain, counting: withCounter, clouds: withClouds } = this.tracePipelines;
+    const hasClouds = this.clouds.range[1] > 0 && !frame.showSteps;
+    const tracePipeline = counting ? withCounter : hasClouds ? withClouds : plain;
     if (counting) this.counter.clear(encoder);
     for (let sample = 0; sample < samples; sample++) {
       if (sample > 0) submit();
       tiles.forEach((tile, i) => {
         const pass = encoder.beginComputePass(sample + i === 0 ? span.first : {});
-        pass.setPipeline(counting ? this.tracePipelines.counting : this.tracePipelines.plain);
+        pass.setPipeline(tracePipeline);
         pass.setBindGroup(0, targets.trace);
         pass.setBindGroup(1, parts.trace![now], [(sample * tiles.length + i) * PART_STRIDE]);
         pass.setBindGroup(2, this.counter.bindGroup);
@@ -285,6 +326,7 @@ export class Renderer {
     });
     this.post.encodeDisplay(render, frame.showSteps ? null : now);
     render.end();
+    if (frame.experiments) this.lines.draw(encoder, canvasView, canvasWidth, this.size, frame.experiments);
     timer.resolve(encoder);
     const ticket = counting ? this.counter.copy(encoder) : null;
     device.queue.submit([encoder.finish()]);
@@ -330,6 +372,7 @@ export class Renderer {
         assets.noise.createView(),
         assets.repeat,
         blackbody,
+        this.clouds.view,
       ]),
       sky: [sky(radiance!, second!), sky(second!, radiance!)],
     };
@@ -374,7 +417,10 @@ export class Renderer {
   /** Layout of `struct View` in view.wgsl. */
   private writeView(frame: Frame, camera: Camera, motion: Motion, canvasWidth: number, samples: number): void {
     const { width, height } = this.size;
-    const { settings, pose } = frame;
+    const { settings, pose, experiments } = frame;
+    const moving = experiments?.motion ?? hovering(pose.distance);
+    // The step view shows work and not light, so it does not get darker during a fall
+    const brightness = frame.showSteps ? 1 : (experiments?.brightness ?? 1);
     const inner = ISCO;
     const flow = flowLayers(frame.flowTime, orbitalSpeed(inner));
     const last = subpixel(this.samples + samples - 1);
@@ -382,21 +428,22 @@ export class Renderer {
       ...camera.position, settings.stepSize,
       ...camera.right, settings.maxSteps,
       ...camera.up, ESCAPE_RADIUS,
-      ...camera.forward, 2 ** settings.exposure,
+      ...camera.forward, 2 ** settings.exposure * brightness,
       width, height, ...camera.tanHalf,
       frame.showSteps ? 1 : 0,
-      frame.markShadow ? shadowAngle(pose.distance) : 0,
+      frame.markShadow ? movingShadowAngle(pose.distance, moving) : 0,
       this.frames % 4096,
-      1 / Math.sqrt(1 - 1 / pose.distance),
+      moving.energy,
       inner, settings.diskOuterRadius, settings.diskThickness,
       frame.showSteps ? 0 : settings.diskDensity,
       settings.diskTemperature, DISK_BRIGHTNESS, settings.diskSamples, settings.turbulenceDetail,
-      settings.beaming ? 1 : 0, width / canvasWidth, 0, 0,
+      settings.beaming ? 1 : 0, width / canvasWidth, moving.infall, 0,
       ...flow.flatMap((layer) => [...layer.seed, layer.age]),
       ...flow.map((layer) => layer.weight), 0, 0,
       ...last, ...this.previousSubpixel,
       motion.flowStep, motion.stillFrames, motion.cameraStill ? 1 : 0, motion.usable ? 1 : 0,
-      settings.bloom, this.grain, motion.holeShift, 0,
+      settings.bloom, this.grain, motion.holeShift, this.clouds.range[0],
+      this.clouds.range[1], 0, 0, 0,
     ]);
     this.previousSubpixel = last;
     this.device.queue.writeBuffer(this.assets.view, 0, this.viewData);

@@ -6,6 +6,7 @@ import type { PoseSource } from './core/orbit';
 import type { Settings } from './core/settings';
 import type { TileGrid } from './core/tiles';
 import type { HostInfo } from './bench/host';
+import { Experiments } from './experiments';
 import { StartupError, createGpuContext, type GpuContext } from './gpu/context';
 import { ShaderError, compileShader } from './gpu/shader';
 import { Renderer, type Drawn, type Frame } from './gpu/renderer';
@@ -27,6 +28,7 @@ export class App {
   /** Size of the traced picture. */
   size: PixelSize = { width: 0, height: 0 };
   view = { showSteps: false, markShadow: false };
+  readonly experiments = new Experiments();
   private timer: GpuTimer | null = null;
   private renderer: Renderer | null = null;
   private canvasContext: GPUCanvasContext | null = null;
@@ -217,10 +219,17 @@ export class App {
     this.drawnStats.push(time);
     // The camera gets the real time, otherwise coasting would depend on the frame rate
     const elapsed = this.lastTime === null ? 0 : (time - this.lastTime) / 1000;
-    this.flowTime += Math.min(elapsed, LONGEST_STEP_MS / 1000) * this.settings.flowSpeed;
     this.lastTime = time;
 
     const box = this.canvas.getBoundingClientRect();
+    const experiments = this.experiments.step({
+      seconds: Math.min(elapsed, LONGEST_STEP_MS / 1000),
+      orbit: this.camera.advance(elapsed),
+      width: box.width,
+      height: box.height,
+      settings: this.settings,
+    });
+    this.flowTime += experiments.gasTime;
     const limit = gpu.device.limits.maxTextureDimension2D;
     const shown = fitCanvas(box.width, box.height, window.devicePixelRatio, limit);
     const traced = fitCanvas(shown.width, shown.height, this.settings.renderScale, limit);
@@ -236,9 +245,10 @@ export class App {
       canvasContext.getCurrentTexture().createView(),
       shown.width,
       {
-        pose: this.camera.advance(elapsed),
+        pose: experiments.pose,
         settings: this.settings,
         flowTime: this.flowTime,
+        experiments,
         ...this.view,
       },
       timer,

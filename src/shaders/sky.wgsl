@@ -24,6 +24,11 @@ const STAR_SIZE = 1.3e-4;
 const GALAXY_POLE = vec3f(-0.50647, 0.85941, -0.07006);
 const GALAXY_CENTRE = vec3f(-0.10006, -0.13928, -0.98518);
 const BACKGROUND = vec3f(0.0011, 0.0012, 0.0015);
+const BRIGHTEST = 3.0e4;
+
+// What the motion and the depth of the camera do to the light of the sky
+var<private> skyShift: f32;
+var<private> skyTint: vec3f;
 
 // Direction in xyz, and w = 1 if the ray reached the sky
 fn directionAt(p: vec2i) -> vec4f {
@@ -154,7 +159,7 @@ fn fromFace(uv: vec2f, face: u32) -> vec3f {
 
 /// Most stars are cooler than the sun, the few hot ones are seen from far away
 fn starColour(u: f32) -> vec3f {
-  return blackbodyColour(3200.0 * pow(4.6, pow(u, 1.25)));
+  return blackbodyColour(skyShift * 3200.0 * pow(4.6, pow(u, 1.25)));
 }
 
 struct Coverage {
@@ -202,7 +207,7 @@ fn stars(c: Coverage, cells: f32, share: f32, faintest: f32, brightest: f32) -> 
   // Once a pixel covers a good part of a cell, only the average is left
   let blend = smoothstep(0.10, 0.30, c.size * cells * (2.0 / PI));
   let perSteradian = share * crowding * cells * cells * 6.0 / (4.0 * PI);
-  let average = perSteradian * 3.0 * faintest * (1.0 - pow(smallest, 1.0 / 3.0)) * vec3f(1.05, 0.98, 0.95);
+  let average = perSteradian * 3.0 * faintest * (1.0 - pow(smallest, 1.0 / 3.0)) * vec3f(1.05, 0.98, 0.95) * skyTint;
   return mix(sum, average, blend);
 }
 
@@ -245,9 +250,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   c.peak = 1.0 / (2.0 * PI * sqrt(determinant));
   c.size = sqrt(xx + yy);
 
-  var sky = BACKGROUND + galaxy(d.xyz, c.size);
+  // Blackbody light stays blackbody light, at a temperature that is `skyShift` times
+  // as high. Its intensity goes with the fourth power of that, like the disk's.
+  let seen = pixelDirection(vec2f(p) + part.subpixel);
+  let launched = launchFrom(view.position, seen, view.observerEnergy, view.observerInfall);
+  skyShift = mix(1.0, launched.shift, view.beaming);
+  skyTint = blackbodyColour(skyShift * 5800.0) / blackbodyColour(5800.0);
+  var sky = (BACKGROUND + galaxy(d.xyz, c.size)) * skyTint;
   sky += stars(c, 9.0, 0.34, 4.5e-6, 1.5e-4);
   sky += stars(c, 34.0, 0.46, 5.0e-7, 4.5e-6);
   sky += stars(c, 118.0, 0.62, 6.0e-8, 5.0e-7);
-  add(p, crossed.rgb + crossed.a * sky);
+  add(p, crossed.rgb + crossed.a * min(pow(skyShift, 4.0) * sky, vec3f(BRIGHTEST)));
 }

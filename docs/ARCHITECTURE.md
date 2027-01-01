@@ -7,6 +7,7 @@ Units everywhere: Schwarzschild radius rs = 1, c = 1. So M = 1/2, and a = spin /
 `App` owns the device, the loop, `settings: Settings` (src/core/settings.ts), the camera pose and simulation time. Each frame it calls `renderer.draw(canvasView, frame, timer)`.
 
     noise.wgsl    once at the start: tiling 3D noise (128³, four channels, deviation 1) for the gas
+    cloudMap.wgsl gas clouds into a map of the disk plane (rgba16float, 512 × 256), only if there are any
     trace.wgsl    one ray per pixel, backwards, through gas.wgsl. Writes sky direction (rg32float, octahedral,
                   x > 2 means no sky), light met on the way (rgba16float, alpha = transparency) and the
                   anchor (rg32float): the point of the disk or the sky that gives most of the light
@@ -14,6 +15,7 @@ Units everywhere: Schwarzschild radius rs = 1, c = 1. So M = 1/2, and a = spin /
     temporal.wgsl mixes in the earlier frames
     bloom.wgsl    light scattered in the lens, skipped at bloom 0
     display.wgsl  scaling to the canvas, exposure, tone curve (tone.wgsl, AgX), grain
+    photonLines.wgsl  rays of photon mode, straight onto the canvas, only if there are any
 
 Tracing happens at `renderScale` times the canvas size. The display pass scales to the canvas. The step view shows the traced numbers directly: one ray through each pixel centre, no temporal pass, bloom, tone curve or grain.
 
@@ -33,6 +35,20 @@ A ray is a position x and a velocity v in flat-looking coordinates, scaled so th
 
 - at rest at r: radial part d_r, sideways part d_t / sqrt(1 - 1/r), shift 1 / sqrt(1 - 1/r)
 - falling freely from rest at infinity, b = sqrt(1/r), E = 1 + b d_r: radial part (d_r + b) / E, sideways part d_t / E, shift 1 / E. This also holds inside the horizon.
+
+Both are the same formula for an observer with the conserved energy e and the infall speed s = -dr/dτ, where e² - s² = 1 - 1/r: E = e + s d_r, radial part (s + e d_r) / E, sideways part d_t / E, shift 1 / E. At rest s = 0, in free fall e = 1. `launchFrom` (fall.ts, observer.wgsl) uses this form for every camera, so the shift depends on the direction. Gas and sky both get it, in colour and with the fourth power in brightness.
+
+A ray may start anywhere, also inside the horizon. It is captured only when it moves inwards at r < 1.5.
+
+## Experiments
+
+`Experiments` (src/experiments.ts) decides what taps, drags and the fall do. It knows neither the page nor the GPU. `App` calls `step` once per frame and hands the result to the renderer as `frame.experiments`. `ExperimentsInput` passes gestures on to `onTap(x, y)` and `onDrag(start, end, phase)`, in CSS pixels from the corner of the canvas, and takes the drags from the camera only while an experiment needs them.
+
+- Gas cloud: 256 parcels on orbits of massive particles, with a drag that takes away angular momentum (cloud.ts). Each frame they are drawn as soft spots into a map over angle and log r, which holds optical depth, temperature, dr/dτ and angular momentum. cloud.wgsl reads the map along each ray, so clouds are lensed and shifted like the disk. The disk is thinner than a cloud, so a cloud is added in two parts, in front of the plane and behind it. The trace pipeline comes in variants, and without a cloud the one that has no code for clouds runs.
+- Photon mode: a fan of rays in the plane through the hole that faces the camera, traced in TypeScript (photons.ts) in the time of a distant observer, and drawn by straight projection. It is a diagram: the lines are not lensed.
+- Free fall: `fallAt` gives radius and motion for a time on screen. Every second the same share of the remaining proper time passes, so r falls by a factor e in 3.4 s. The gas runs on the clock of the camera meanwhile. fallCamera.ts turns the view so that the edge of the shadow stays in the picture, and stops the exposure down.
+
+All three are for a hole without spin. `npx vite build && node scripts/check-experiments.cjs` checks them in the browser.
 
 ## Controls
 

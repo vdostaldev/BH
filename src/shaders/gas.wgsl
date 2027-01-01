@@ -1,5 +1,5 @@
 // Light from the disk: a thin layer of glowing, partly transparent gas.
-// Needs view.wgsl, geodesic.wgsl, disk.wgsl and blackbody.wgsl.
+// Needs view.wgsl, geodesic.wgsl, observer.wgsl, disk.wgsl and blackbody.wgsl.
 
 @group(0) @binding(3) var noiseField: texture_3d<f32>;
 @group(0) @binding(4) var noiseSampler: sampler;
@@ -7,6 +7,7 @@
 
 // Half of the layer that is followed, in scale heights
 const LAYER = 2.5;
+const BRIGHTEST = 3.0e4;
 // How fast the noise changes around the disk and per factor e in radius. The
 // structure is the same at every radius, only its size grows with r. It is about
 // five times longer along the orbit than across, as in simulations of magnetised disks.
@@ -91,7 +92,7 @@ fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: 
     let density = edges * clumps * exp(-0.5 * height * height);
 
     let far = mix(1.0, farShift(r, angularMomentum), view.beaming);
-    let g = mix(1.0, far * view.observerShift, view.beaming);
+    let g = mix(1.0, far * observerShift, view.beaming);
     // Optical depth in the frame of the gas: affine length times emitted frequency
     let depth = view.diskDensity / (2.5066 * scaleHeight) * density * dt * ds / far;
     let absorbed = 1.0 - exp(-depth);
@@ -99,7 +100,8 @@ fn crossDisk(a: Ray, b: Ray, dt: f32, angularMomentum: f32, jitter: f32, light: 
     let temperature = view.diskTemperature * temperatureProfile(r, view.diskInner) * (1.0 + 0.09 * n.x);
     let observed = g * temperature;
     // Intensity goes with the fourth power of the observed temperature, so with g^4
-    let brightness = view.diskBrightness * pow(observed / view.diskTemperature, 4.0);
+    // and is kept within the range of the texture, which only matters deep in a fall
+    let brightness = min(view.diskBrightness * pow(observed / view.diskTemperature, 4.0), BRIGHTEST);
     *light = vec4f((*light).rgb + (*light).a * absorbed * brightness * blackbodyColour(observed), (*light).a * (1.0 - absorbed));
     if ((*light).a < 0.004) {
       (*light).a = 0.0;

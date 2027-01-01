@@ -47,6 +47,17 @@ export function stepLength(r: number, stepSize: number): number {
   return stepSize * r * (0.3 + 0.7 * t * t * (3 - 2 * t));
 }
 
+/**
+ * Step of the ray parameter that gives this length. Rays seen by an observer at
+ * rest are never faster than √3 where they can still escape, so for them it is
+ * just `stepLength`. Only rays that start inside r = 1.5 are faster, up to several
+ * hundred near the centre. They get shorter steps, by the power that keeps the
+ * edge of the shadow within 0.04 degrees of theory down to r = 0.05.
+ */
+export function timeStep(r: number, v: Vec3, stepSize: number): number {
+  return stepLength(r, stepSize) / Math.max(1, dot(v, v) / 3) ** 0.75;
+}
+
 /** Classical RK4 for x'' = a(x). h² is a constant of the motion. */
 export function rk4Step(x: Vec3, v: Vec3, h2: number, dt: number): [Vec3, Vec3] {
   const half = 0.5 * dt;
@@ -88,10 +99,10 @@ export function traceRay(position: Vec3, start: Vec3, options: TraceOptions): Tr
   while (steps < options.maxSteps) {
     const r = Math.sqrt(dot(x, x));
     const inward = dot(x, v) < 0;
-    // No light ray turns around inside the photon sphere, so this one is lost
-    if (r < 1 || (r < 1.5 && inward)) return { fate: 'captured', velocity: v, steps };
+    // No light ray turns outwards again inside the photon sphere, so this one is lost
+    if (r < 1.5 && inward) return { fate: 'captured', velocity: v, steps };
     if (r >= options.escapeRadius && !inward) return { fate: 'escaped', velocity: v, steps };
-    [x, v] = rk4Step(x, v, h2, stepLength(r, options.stepSize));
+    [x, v] = rk4Step(x, v, h2, timeStep(r, v, options.stepSize));
     steps++;
   }
   return { fate: 'undecided', velocity: v, steps };

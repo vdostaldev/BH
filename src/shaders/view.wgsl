@@ -15,8 +15,9 @@ struct View {
   // Angle of the predicted shadow edge, or 0 when it is not drawn
   markedAngle: f32,
   frame: f32,
-  // Observed frequency over that far away, for light reaching the camera
-  observerShift: f32,
+  // Motion of the camera along the radius: conserved energy per mass, and below
+  // -dr/dτ. See observer.wgsl
+  observerEnergy: f32,
   diskInner: f32,
   diskOuter: f32,
   // Scale height over radius
@@ -31,7 +32,8 @@ struct View {
   // 1 with Doppler effect and redshift, 0 without
   beaming: f32,
   canvasScale: f32,
-  pad: vec2f,
+  observerInfall: f32,
+  pad: f32,
   // Two turbulence patterns: seed in xyz, age in w
   flow: array<vec4f, 2>,
   flowWeight: vec4f,
@@ -51,6 +53,9 @@ struct View {
   grain: f32,
   // Pixels by which the middle of the hole moved across the picture
   holeShift: f32,
+  // Radii between which there are gas clouds
+  cloudInner: f32,
+  cloudOuter: f32,
 }
 
 /// One tile of one sample. Bound with a dynamic offset.
@@ -73,7 +78,7 @@ struct Part {
 
 const PI = 3.141592653589793;
 
-/// Direction seen through a pixel, for an observer at rest.
+/// Direction seen through a pixel, in the frame of the observer.
 fn pixelDirection(pixel: vec2f) -> vec3f {
   let ndc = vec2f(2.0, -2.0) * pixel / view.resolution + vec2f(-1.0, 1.0);
   let p = ndc * view.tanHalf;

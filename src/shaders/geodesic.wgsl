@@ -28,6 +28,12 @@ fn stepLength(r: f32, stepSize: f32) -> f32 {
   return stepSize * r * (0.3 + 0.7 * smoothstep(0.0, 1.5, abs(r - 1.5)));
 }
 
+/// Differs from stepLength only for the fast rays that start inside r = 1.5.
+fn timeStep(ray: Ray, r: f32, stepSize: f32) -> f32 {
+  return stepLength(r, stepSize) / pow(max(1.0, dot(ray.v, ray.v) / 3.0), 0.75);
+}
+
+/// For an observer at rest. observer.wgsl has the general case.
 fn launch(x: vec3f, direction: vec3f) -> vec3f {
   let r = length(x);
   let radial = x / r;
@@ -37,8 +43,8 @@ fn launch(x: vec3f, direction: vec3f) -> vec3f {
 
 fn fateOf(ray: Ray, r: f32, escapeRadius: f32) -> u32 {
   let inward = dot(ray.x, ray.v) < 0.0;
-  // No light ray turns around inside the photon sphere, so this one is lost
-  if (r < 1.0 || (r < 1.5 && inward)) {
+  // No light ray turns outwards again inside the photon sphere, so this one is lost
+  if (r < 1.5 && inward) {
     return CAPTURED;
   }
   if (r >= escapeRadius && !inward) {
@@ -79,7 +85,7 @@ fn traceRay(start: vec3f, velocity: vec3f, stepSize: f32, maxSteps: u32, escapeR
     if (fate != TRAVELLING) {
       return TraceResult(ray.v, fate, steps);
     }
-    ray = advance(ray, dot(h, h), stepLength(r, stepSize));
+    ray = advance(ray, dot(h, h), timeStep(ray, r, stepSize));
   }
   return TraceResult(ray.v, UNDECIDED, maxSteps);
 }

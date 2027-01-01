@@ -12,7 +12,7 @@ Site: https://vdostaldev.github.io/BH/
 4. HDR look and anti-aliasing: built, waiting for a check on the iPad
 5. Touch controls and sliders: built, waiting for a check on the iPad
 6. Benchmark: built, waiting for a check on the iPad
-7. Gas cloud, photon mode, free fall
+7. Gas cloud, photon mode, free fall: built, waiting for a check on the iPad
 8. Spinning black hole
 
 ## Running it

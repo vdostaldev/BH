@@ -11,6 +11,7 @@ import { poseAt } from './core/scene';
 import { SettingsStore, browserStorage } from './core/settingsStore';
 import { BenchView } from './ui/benchView';
 import { ErrorSheet } from './ui/errorSheet';
+import { ExperimentsInput, ExperimentsReadout, experimentsPanel } from './ui/experiments';
 import { Gestures } from './ui/gestures';
 import { Panel } from './ui/panel';
 import { Readout } from './ui/readout';
@@ -41,13 +42,19 @@ const sheet = new ErrorSheet(
   () => app.healthy,
   () => void app.start(),
 );
-const panel = new Panel(app, store, () => orbit.reset());
+const panel = new Panel(app, store, () => {
+  app.experiments.resetView();
+  orbit.reset();
+});
 const readout = new Readout(app);
 const bench = new BenchView(new AppBenchHost(app), { onError: (error) => logException(log, error) });
+panel.mount('experiments', experimentsPanel(app.experiments));
 panel.mount('benchmark', bench.element);
-document.querySelector('#interface')!.append(readout.element, ...panel.elements, bench.bar, sheet.element);
+const experiments = new ExperimentsReadout(app.experiments);
+document.querySelector('#interface')!.append(readout.element, experiments.element, ...panel.elements, bench.bar, sheet.element);
 
 const gestures = new Gestures(canvas, orbit);
+new ExperimentsInput(app.experiments, gestures, canvas);
 gestures.onTwoFingerTap = () => panel.toggleHidden();
 gestures.onUnusedTap = () => panel.remind();
 window.addEventListener('keydown', (event) => {
@@ -67,6 +74,7 @@ for (const text of window.__boot.errors) log.add('startup', text);
 
 setInterval(() => {
   readout.update();
+  experiments.update();
   panel.update();
 }, UI_UPDATE_MS);
 
