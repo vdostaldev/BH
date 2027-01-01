@@ -146,6 +146,7 @@ async function shot(page, name, rendered = true) {
 }
 const sheet = (page) => page.locator('.errors');
 const press = (page, name) => page.getByRole('button', { name, exact: true }).tap();
+const flip = (page, name) => page.getByRole('switch', { name, exact: true }).tap();
 const running = (page) =>
   page.waitForFunction(() => /\d fps.*GPU \d/.test(document.querySelector('.readout')?.textContent));
 /** Waits until a frame that started after this call is complete. */
@@ -392,7 +393,8 @@ const advance = (page, frames, motion) => page.evaluate(([n, m]) => window.advan
 const restart = (page, settings = {}) =>
   page.evaluate((values) => {
     Object.assign(window.app.settings, values);
-    Object.assign(window.app, { flowTime: 1, seconds: 0 });
+    window.app.flowTime = 1;
+    window.app.camera.sceneSeconds = 0;
     window.app.renderer.resetHistory();
   }, settings);
 
@@ -434,7 +436,7 @@ const scenarios = {
     await settled(page);
     const moving = await sides();
     await press(page, 'Open panel');
-    await press(page, 'Doppler and redshift');
+    await flip(page, 'Doppler beaming and redshift');
     await press(page, 'Close panel');
     await settled(page);
     const still = await sides();
@@ -650,7 +652,7 @@ const pictures = {
   async panel(open) {
     const page = await open({ width: 834, height: 700 });
     await press(page, 'Open panel');
-    await press(page, 'Doppler and redshift');
+    await flip(page, 'Doppler beaming and redshift');
     await settled(page);
     await shot(page, 'without-doppler');
   },

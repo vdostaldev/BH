@@ -1,10 +1,15 @@
-import '@fontsource/b612/latin-400.css';
+// These load a second file for Greek letters, but only when one is shown
+import '@fontsource/b612/400.css';
 import '@fontsource/b612/latin-700.css';
-import '@fontsource/b612-mono/latin-400.css';
+import '@fontsource/b612-mono/400.css';
 import './ui/style.css';
 import { App } from './app';
 import { ErrorLog } from './core/errorLog';
+import { OrbitControl } from './core/orbit';
+import { poseAt } from './core/scene';
+import { SettingsStore, browserStorage } from './core/settingsStore';
 import { ErrorSheet } from './ui/errorSheet';
+import { Gestures } from './ui/gestures';
 import { Panel } from './ui/panel';
 import { Readout } from './ui/readout';
 import { reportText } from './ui/report';
@@ -25,16 +30,31 @@ window.addEventListener('unhandledrejection', (event) => {
 });
 
 const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
-const app = new App(canvas, log, () => sheet.schedule());
+const store = new SettingsStore(browserStorage());
+const orbit = new OrbitControl(poseAt);
+const app = new App(canvas, log, () => sheet.schedule(), store.settings, orbit);
 const sheet = new ErrorSheet(
   log,
   () => reportText(app),
   () => app.healthy,
   () => void app.start(),
 );
-const panel = new Panel(app);
+const panel = new Panel(app, store, () => orbit.reset());
 const readout = new Readout(app);
-document.querySelector('#interface')!.append(readout.element, panel.toggle, panel.element, sheet.element);
+document.querySelector('#interface')!.append(readout.element, ...panel.elements, sheet.element);
+
+const gestures = new Gestures(canvas, orbit);
+gestures.onTwoFingerTap = () => panel.toggleHidden();
+gestures.onUnusedTap = () => panel.remind();
+window.addEventListener('keydown', (event) => {
+  if (event.key.toLowerCase() === 'h' && !event.metaKey && !event.ctrlKey && !event.altKey) panel.toggleHidden();
+});
+
+// Safari may close the page without any further warning
+window.addEventListener('pagehide', () => store.flush());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) store.flush();
+});
 
 // From here on errors go to the sheet instead of the fallback in index.html
 window.__boot.started = true;

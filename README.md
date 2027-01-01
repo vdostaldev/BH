@@ -10,7 +10,7 @@ Site: https://vdostaldev.github.io/BH/
 2. Lensed stars and correct shadow: runs on the iPad, the shadow matches the predicted edge
 3. Disk, flow, Doppler and redshift: built, waiting for a check on the iPad
 4. HDR look and anti-aliasing: built, waiting for a check on the iPad
-5. Touch controls and sliders
+5. Touch controls and sliders: built, waiting for a check on the iPad
 6. Benchmark
 7. Gas cloud, photon mode, free fall
 8. Spinning black hole
@@ -24,6 +24,7 @@ Site: https://vdostaldev.github.io/BH/
     npm run smoke    # opens dist/ in Chromium on a software GPU, needs Playwright
     npm run smoke -- <folder>    # saves pictures instead, to judge by eye
     ONLY=doppler npm run smoke   # a single scenario
+    npm run check-ui             # touch, layout and settings in Chromium, same options
 
 WebGPU only works over HTTPS or on localhost. Opening the dev server from the iPad by IP address will therefore show an error; use the deployed site.
 

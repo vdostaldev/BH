@@ -3,7 +3,8 @@ import { el } from './dom';
 
 /** Live numbers: fps, GPU time, resolution. */
 export class Readout {
-  readonly element = el('output', 'readout');
+  private readonly parts = [el('span'), el('span'), el('span')];
+  readonly element = el('output', 'readout', ...this.parts);
 
   constructor(private readonly app: App) {}
 
@@ -14,6 +15,7 @@ export class Readout {
       gpuTime === null
         ? 'GPU –'
         : `GPU ${gpuTime.ms.toFixed(2)} ms${gpuTime.estimated ? ' estimated' : ''}`;
-    this.element.textContent = `${rate}   ${gpu}   ${size.width} × ${size.height}`;
+    const texts = [rate, gpu, `${size.width} × ${size.height}`];
+    this.parts.forEach((part, i) => (part.textContent = texts[i]!));
   }
 }

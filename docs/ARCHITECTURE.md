@@ -34,6 +34,15 @@ A ray is a position x and a velocity v in flat-looking coordinates, scaled so th
 - at rest at r: radial part d_r, sideways part d_t / sqrt(1 - 1/r), shift 1 / sqrt(1 - 1/r)
 - falling freely from rest at infinity, b = sqrt(1/r), E = 1 + b d_r: radial part (d_r + b) / E, sideways part d_t / E, shift 1 / E. This also holds inside the horizon.
 
+## Controls
+
+- `SettingsStore` owns the one `Settings` object, clamps and saves it. It is changed in place and never replaced, so the app reads it every frame.
+- `App.camera` is a `PoseSource`. `OrbitControl` is the normal one: it follows `poseAt` from scene.ts until the user moves the camera, and passes on every field of the pose that it does not control. Another source can be swapped in while running.
+- `Gestures` turns fingers, mouse and trackpad into camera movement. `onTap` gets taps on the picture, `routeDrag` sends one-finger drags elsewhere. Points are fractions of the picture from the top left corner.
+- `Panel.mount('experiments' | 'benchmark', element)` fills the two sections kept free for later. They show once something is in them.
+- The attribute `data-panel` on the page (`open`, `closed`, `hidden`) decides in style.css what is visible. While the panel is open, the canvas is moved aside by half the panel, so the hole stays in the middle of what can be seen. This changes neither its size nor the work.
+- On a scale, the solid wedge is the value and the outlined one the value of the chosen preset, or the default for physics.
+
 ## Rules
 
 - No 3D engine, no new runtime dependencies.

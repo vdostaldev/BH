@@ -34,6 +34,8 @@ body {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+  /* No zooming, neither by pinching nor by a double tap */
+  touch-action: pan-x pan-y;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -74,44 +76,79 @@ button:focus-visible {
   left: -100vw;
 }
 
-.readout {
+.readout,
+.hint {
   position: absolute;
   top: var(--top);
   left: var(--left);
-  padding: 4px 8px;
   background: var(--ground);
-  font: 13px/20px 'B612 Mono', monospace;
-  white-space: pre;
   pointer-events: none;
 }
 
-.toggle {
+.readout {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  padding: 4px 8px;
+  /* Room for the button, so a long readout wraps before it gets there */
+  max-width: calc(100% - var(--left) - var(--right) - 124px);
+  /* All digits of B612 have the same width, so nothing jitters */
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.hint {
+  max-width: 44ch;
+  padding: 10px 14px;
+  visibility: hidden;
+}
+
+.open {
   position: absolute;
   top: var(--top);
   right: var(--right);
-  z-index: 2;
   border: 0;
   background: var(--ground);
 }
 
-/* Landscape: a column on the right, its text below the toggle. Portrait: a sheet at the bottom. */
+/* What is on screen: nothing but the picture, readout and button, or the panel. */
+[data-panel='open'] .open,
+[data-panel='hidden'] .open,
+[data-panel='hidden'] .readout,
+:root:not([data-panel='open']) .panel {
+  display: none;
+}
+
+[data-panel='hidden'] .hint.visible {
+  visibility: visible;
+}
+
+/* Landscape: a column on the right. Portrait: a sheet at the bottom. */
+:root {
+  --column: calc(360px + var(--right));
+  --sheet: 50%;
+}
+
 .panel {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
   display: flex;
-  width: calc(340px + var(--right));
-  padding-top: calc(var(--top) + 52px);
+  flex-direction: column;
+  width: var(--column);
   background: var(--ground);
 }
 
-.scroll {
-  flex: 1;
-  min-width: 0;
-  padding: 8px calc(var(--right) + 8px) calc(var(--bottom) + 12px) 20px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+/* The picture moves aside by half of what the panel covers, so the hole stays in the middle
+   of the part that can be seen. Its size does not change, and neither does the work. */
+#view {
+  transition: translate 0.25s ease-out;
+}
+
+[data-panel='open'] #view {
+  translate: calc(var(--column) / -2) 0;
 }
 
 @media (orientation: portrait) {
@@ -119,31 +156,271 @@ button:focus-visible {
     top: auto;
     left: 0;
     width: auto;
-    max-height: 52%;
-    padding-top: 0;
+    height: var(--sheet);
   }
 
-  .scroll {
-    padding: 24px calc(var(--right) + 12px) calc(var(--bottom) + 16px) calc(var(--left) + 12px);
+  [data-panel='open'] #view {
+    translate: 0 calc(var(--sheet) / -2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #view {
+    transition: none;
+  }
+}
+
+.panel header {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--top) calc(var(--right) - 6px) 0 6px;
+}
+
+.panel header button {
+  border: 0;
+}
+
+@media (orientation: portrait) {
+  .panel header {
+    padding: 6px calc(var(--right) - 6px) 0 calc(var(--left) - 6px);
+  }
+}
+
+.scroll {
+  container-type: inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+/* Extra room at the end keeps the last control clear of the window handle. */
+.sections {
+  --gap: 40px;
+  display: grid;
+  gap: var(--gap) 48px;
+  padding: 8px calc(var(--right) + 8px) calc(var(--bottom) + 48px) 20px;
+}
+
+@container (min-width: 700px) {
+  .sections {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-left: calc(var(--left) + 8px);
+  }
+
+  .preset {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: inherit;
+    column-gap: inherit;
+  }
+
+  .preset .stops {
+    margin-top: 0;
   }
 }
 
 .panel h1 {
-  font-size: 23px;
+  font-size: 32px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.1;
 }
 
 .panel h2 {
-  margin-top: 36px;
-  font-size: 15px;
+  font-size: 19px;
   font-weight: 700;
+  line-height: 1.25;
 }
 
 .panel p {
   margin-top: 6px;
   max-width: 44ch;
   color: var(--quiet);
+  font-size: 14px;
+}
+
+/* Fixed heights, so the sliders do not move under the finger when the text changes. */
+.state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+}
+
+.panel .work {
+  min-height: 2lh;
+  margin-top: 2px;
+  white-space: pre-line;
+}
+
+/* Scales: the pointer stands on the marks, numbers are below. */
+.track,
+.stops {
+  position: relative;
+  height: 44px;
+}
+
+.marks {
+  position: absolute;
+  top: 15px;
+  left: 0;
+  width: 100%;
+  height: 12px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--quiet);
+  shape-rendering: crispEdges;
+}
+
+.marks path {
+  vector-effect: non-scaling-stroke;
+}
+
+.needle,
+.origin {
+  position: absolute;
+  top: 1px;
+  left: calc(var(--at) * 100% - 7.5px);
+  width: 15px;
+  height: 26px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.needle {
+  fill: var(--ink);
+}
+
+.origin {
+  fill: none;
+  stroke: var(--quiet);
+}
+
+.number {
+  position: absolute;
+  top: 29px;
+  left: calc(var(--at) * 100%);
+  translate: -50%;
+  color: var(--quiet);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+/* Long numbers at the ends stay close to the edge of the text */
+.number:first-of-type {
+  translate: max(-50%, -10px);
+}
+
+.number:last-of-type {
+  translate: min(-50%, calc(10px - 100%));
+}
+
+/* The line with the name reaches up into the gap, so "back to" is tall enough for a finger. */
+.heading {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  height: 44px;
+  padding-bottom: 5px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.value {
+  margin-left: auto;
+}
+
+.heading .back {
+  align-self: stretch;
+  display: flex;
+  align-items: flex-end;
+  margin-bottom: -5px;
+  padding: 0 4px 5px;
+  border: 0;
+  color: var(--quiet);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.scale {
+  margin: 0 -14px;
+  padding: 0 14px;
+  /* Sideways belongs to the slider, up and down scrolls the panel */
+  touch-action: pan-y;
+  cursor: ew-resize;
+}
+
+.scale:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -1px;
+}
+
+.stops {
+  display: flex;
+  height: 56px;
+}
+
+/* Like the numbers on a scale, the first and the last name stay inside. */
+.stop {
+  display: flex;
+  flex: 2;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 0 6px;
+  border: 0;
+  color: var(--quiet);
+  line-height: 20px;
+}
+
+.stop:first-of-type,
+.stop:last-of-type {
+  flex: 1;
+}
+
+.stop:first-of-type {
+  justify-content: flex-start;
+}
+
+.stop:last-of-type {
+  justify-content: flex-end;
+}
+
+.stop.chosen {
+  color: var(--ink);
+}
+
+.stop:active {
+  background: none;
+  color: var(--ink);
+}
+
+.preset .stops {
+  margin-top: 6px;
+}
+
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  margin-top: 20px;
+  padding: 0;
+  border: 0;
+  text-align: left;
+}
+
+.switch:active {
+  background: none;
+  color: inherit;
+}
+
+.switch .stops {
+  flex: none;
+  width: 72px;
 }
 
 .panel dl {

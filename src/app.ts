@@ -2,8 +2,8 @@ import { fitCanvas, type PixelSize } from './core/canvasSize';
 import type { ErrorLog } from './core/errorLog';
 import { FrameGate } from './core/frameGate';
 import { FrameStats, detectDisplayRate } from './core/frameStats';
-import { poseAt } from './core/scene';
-import { DEFAULT_SETTINGS, type Settings } from './core/settings';
+import type { PoseSource } from './core/orbit';
+import type { Settings } from './core/settings';
 import { StartupError, createGpuContext, type GpuContext } from './gpu/context';
 import { ShaderError, compileShader } from './gpu/shader';
 import { Renderer } from './gpu/renderer';
@@ -24,14 +24,12 @@ export class App {
   gpu: GpuContext | null = null;
   /** Size of the traced picture. */
   size: PixelSize = { width: 0, height: 0 };
-  settings: Settings = { ...DEFAULT_SETTINGS };
   view = { showSteps: false, markShadow: false };
   private timer: GpuTimer | null = null;
   private renderer: Renderer | null = null;
   private canvasContext: GPUCanvasContext | null = null;
   private frameRequest = 0;
   private lastTime: number | null = null;
-  private seconds = 0;
   private flowTime = 0;
   private starting = false;
   private gate = new FrameGate(FRAMES_IN_FLIGHT);
@@ -42,6 +40,10 @@ export class App {
     readonly canvas: HTMLCanvasElement,
     private readonly log: ErrorLog,
     private readonly onStateChange: () => void,
+    /** Changed from outside at any time, so it is read again every frame. */
+    readonly settings: Settings,
+    /** Can be swapped while running, for a flight or a benchmark path. */
+    public camera: PoseSource,
   ) {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.pause();
@@ -161,11 +163,9 @@ export class App {
     this.displayStats.push(time);
     if (!gate.enter()) return;
     this.drawnStats.push(time);
-    if (this.lastTime !== null) {
-      const elapsed = Math.min(time - this.lastTime, LONGEST_STEP_MS) / 1000;
-      this.seconds += elapsed;
-      this.flowTime += elapsed * this.settings.flowSpeed;
-    }
+    // The camera gets the real time, otherwise coasting would depend on the frame rate
+    const elapsed = this.lastTime === null ? 0 : (time - this.lastTime) / 1000;
+    this.flowTime += Math.min(elapsed, LONGEST_STEP_MS / 1000) * this.settings.flowSpeed;
     this.lastTime = time;
 
     const box = this.canvas.getBoundingClientRect();
@@ -183,7 +183,12 @@ export class App {
     renderer.draw(
       canvasContext.getCurrentTexture().createView(),
       shown.width,
-      { pose: poseAt(this.seconds), settings: this.settings, flowTime: this.flowTime, ...this.view },
+      {
+        pose: this.camera.advance(elapsed),
+        settings: this.settings,
+        flowTime: this.flowTime,
+        ...this.view,
+      },
       timer,
     );
     // Rejects only when the device is lost, which is reported elsewhere
