@@ -207,6 +207,7 @@ const scenarios = {
     await sheet(page).waitFor();
     text = await sheet(page).innerText();
     check('lost device is shown', /device lost/i.test(text), text);
+    check('a dead renderer cannot be dismissed without a restart', !/Dismiss/.test(text), text);
     await shot(page, 'error-lost', false);
     await press(page, 'Restart renderer');
     await running(page);

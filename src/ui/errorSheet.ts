@@ -8,6 +8,7 @@ export class ErrorSheet {
   private readonly title = el('h2');
   private readonly list = el('ol');
   private readonly restart: HTMLButtonElement;
+  private readonly dismiss: HTMLButtonElement;
   private scheduled = false;
 
   constructor(
@@ -20,6 +21,7 @@ export class ErrorSheet {
       log.clear();
       onRestart();
     });
+    this.dismiss = button('Dismiss', () => log.clear());
     this.element.setAttribute('role', 'alert');
     this.element.append(
       el(
@@ -28,7 +30,7 @@ export class ErrorSheet {
         this.title,
         copyButton('Copy', () => log.toText(getReport())),
         this.restart,
-        button('Dismiss', () => log.clear()),
+        this.dismiss,
       ),
       this.list,
     );
@@ -49,7 +51,9 @@ export class ErrorSheet {
   private draw(): void {
     const { entries, dropped } = this.log;
     this.element.hidden = entries.length === 0;
+    // With nothing running, restarting is the only way on
     this.restart.hidden = this.isHealthy();
+    this.dismiss.hidden = !this.isHealthy();
     const total = entries.length + dropped;
     this.title.textContent = total === 1 ? '1 error' : `${total} errors`;
     this.list.replaceChildren(
