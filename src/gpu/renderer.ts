@@ -206,7 +206,7 @@ export class Renderer {
     timer.beginFrame();
     const encoder = this.device.createCommandEncoder();
 
-    const compute = encoder.beginComputePass(timer.firstPass());
+    const compute = encoder.beginComputePass(timer.computePass());
     compute.setPipeline(this.tracePipeline);
     compute.setBindGroup(0, this.targets.trace);
     compute.dispatchWorkgroups(across, down);
@@ -217,7 +217,7 @@ export class Renderer {
 
     const render = encoder.beginRenderPass({
       colorAttachments: [{ view: canvasView, loadOp: 'clear', storeOp: 'store' }],
-      ...timer.lastPass(),
+      ...timer.renderPass(),
     });
     render.setPipeline(this.displayPipeline);
     render.setBindGroup(0, this.targets.display);
@@ -226,7 +226,7 @@ export class Renderer {
 
     timer.resolve(encoder);
     this.device.queue.submit([encoder.finish()]);
-    timer.afterSubmit();
+    void timer.afterSubmit();
   }
 
   /** Layout of `struct View` in view.wgsl. */

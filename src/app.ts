@@ -68,6 +68,11 @@ export class App {
     return ms === null || !this.timer ? null : { ms, estimated: this.timer.estimated };
   }
 
+  /** How GPU time is measured and what the check against the clock gave. */
+  get gpuTiming(): string | null {
+    return this.timer?.diagnostics ?? null;
+  }
+
   async start(): Promise<void> {
     if (this.starting) return;
     this.starting = true;
@@ -83,7 +88,9 @@ export class App {
       if (!context) throw new StartupError('The canvas refused a WebGPU context.');
       context.configure({ device: gpu.device, format, alphaMode: 'opaque' });
       this.canvasContext = context;
-      this.timer = new GpuTimer(gpu.device, gpu.hasTimestamps);
+      const timer = new GpuTimer(gpu.device, gpu.hasTimestamps);
+      await timer.calibrate();
+      this.timer = timer;
       this.gate = new FrameGate(FRAMES_IN_FLIGHT);
       this.size = { width: 0, height: 0 };
       this.renderer = renderer;
